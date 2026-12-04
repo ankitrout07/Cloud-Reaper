@@ -177,13 +177,11 @@ Cloud-Reaper/
 ├── HOW_TO_RUN.md               # Full setup & execution guide
 ├── scripts/
 │   └── reap.sh                 # Linux/macOS shell entrypoint
-├── Docs/                       # Project documentation (indexed by RAG engine)
-│   ├── Part-1-Executive-Summary-And-Architecture.txt
-│   ├── Part-2-Core-FinOps-Intelligence-Layer-Python.txt
-│   ├── Part-3-High-Velocity-Performance-Scanner-Go.txt
-│   ├── Part-4-AI-Copilot-And-Token-Usage.txt
-│   ├── Part-5-Database-Schema-And-API-Endpoints.txt
-│   ├── Patch-Updates.txt
+├── docs/                       # Project documentation (indexed by RAG engine)
+│   ├── README.md               # Documentation hub with navigation
+│   ├── SECURITY_IAM_POLICIES.md # Security-first architecture & IAM policies
+│   ├── enhanced_rag_guide.md  # Advanced RAG implementation guide
+│   ├── anomaly_explainer_enhancements.md # Anomaly detection documentation
 │   └── [feature guides, changelog, audit log docs]
 ├── src/
 │   ├── reaper/                 # Python Intelligence & Web Layer
@@ -225,14 +223,23 @@ Cloud-Reaper/
 │   │   │   ├── copilot/              # AI Copilot engine
 │   │   │   │   ├── engine.py             # KnapsackCopilotEngine (Gemini 2.5 Flash)
 │   │   │   │   └── schemas.py            # Pydantic schemas for structured LLM output
+│   │   │   ├── ai_backends/          # Multi-provider AI backend management
+│   │   │   │   ├── base.py               # Abstract AI backend interface
+│   │   │   │   ├── manager.py            # AI backend manager (Gemini, OpenAI, Ensemble)
+│   │   │   │   └── health.py             # AI backend health checking
+│   │   │   ├── notifications/        # Notification system
 │   │   │   ├── price_book.yaml       # Static SKU price reference book
 │   │   │   ├── notifier.py           # Multi-channel notification dispatcher
 │   │   │   └── schema.py             # Data validation schemas
 │   │   ├── rag/                # Retrieval-Augmented Generation engine
 │   │   │   └── engine.py             # BM25 + Gemini Embedding hybrid search + RRF
+│   │   ├── security/           # Security and encryption modules
+│   │   │   └── vault_crypto.py       # PBKDF2-HMAC-SHA256 + Fernet encryption
 │   │   ├── services/           # Background services
 │   │   │   ├── log_streamer.py       # WebSocket log streaming service
 │   │   │   └── pusher.py             # Notification service
+│   │   ├── utils/              # Utility modules
+│   │   │   └── error_handler.py      # Centralized error handling
 │   │   └── web/                # FastAPI app, templates, static assets
 │   │       ├── app_async.py          # Main FastAPI/SocketIO application
 │   │       ├── routers/              # Modular API routers
@@ -305,7 +312,7 @@ Cloud-Reaper/
 | **Frontend** | HTML5, Vanilla JS, CSS (Glassmorphism Dark Theme, Adaptive Light/Dark Mode) |
 | **Charting** | Chart.js (real-time WebSocket-driven telemetry graphs) |
 | **PDF Export** | WeasyPrint |
-| **Encryption** | PBKDF2-HMAC-SHA256 (600K iterations, passcode verification) + Fernet (AES-128-CBC) |
+| **Encryption** | PBKDF2-HMAC-SHA256 (480K iterations, passcode verification) + Fernet (AES-128-CBC) |
 | **Audit Security** | SHA-256 chained hash ledger (blockchain-inspired tamper detection) |
 | **Python Quality** | Ruff · Mypy · Pytest · Bandit · Safety |
 | **Go Quality** | Golangci-lint · go test · go vet |
@@ -760,8 +767,8 @@ Cloud-Reaper includes a built-in encrypted vault for managing cloud credentials 
 
 | Layer | Algorithm | Details |
 |---|---|---|
-| **Passcode Verification** | PBKDF2-HMAC-SHA256 | **600,000** iterations + 16-byte random salt |
-| **Key Derivation** | PBKDF2-HMAC-SHA256 | 100,000 iterations → 32-byte Fernet key |
+| **Passcode Verification** | PBKDF2-HMAC-SHA256 | **480,000** iterations + 16-byte random salt |
+| **Key Derivation** | PBKDF2-HMAC-SHA256 | 480,000 iterations → 32-byte Fernet key |
 | **Symmetric Encryption** | Fernet (AES-128-CBC) | URL-safe base64 encoded tokens |
 | **Session Security** | Flask session | Key stored in-memory only; auto-purged after `VAULT_UNLOCK_TTL_SEC` (default 3600s) |
 
@@ -856,16 +863,24 @@ AI_BACKEND=ensemble
 
 For complete documentation, see the [Documentation Hub](docs/README.md).
 
-n### Backend Features
+### Backend Features
 
 || Feature | Gemini | OpenAI |
-||---------|--------|--------|
-|| RAG Search | ✅ | ❌ |
-|| AI Copilot | ✅ | ❌ |
-|| AI Architect | ✅ | ✅ |
-|| Anomaly Triage | ✅ | ❌ |
-|| JSON Mode | ✅ | ✅ |
-|| Streaming | ✅ | ✅ |
+|---------|--------|--------|
+| RAG Search | ✅ | ❌ |
+| AI Copilot | ✅ | ❌ |
+| AI Architect | ✅ | ✅ |
+| Anomaly Triage | ✅ | ❌ |
+| JSON Mode | ✅ | ✅ |
+| Streaming | ✅ | ✅ |
+
+### AI Backend Module Structure
+
+The `src/reaper/engine/ai_backends/` module provides a unified interface for multiple AI providers:
+
+- **base.py**: Abstract base class defining the AI backend interface
+- **manager.py**: Backend manager supporting Gemini, OpenAI, and Ensemble modes
+- **health.py**: Health checking for all configured AI backends
 
 ### Health Check
 
