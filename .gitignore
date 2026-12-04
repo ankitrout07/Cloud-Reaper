@@ -68,6 +68,10 @@ coverage.xml
 # Build Cache
 .cache/
 
+# Packaged application output (PyInstaller bundle + Inno Setup installer)
+dist/
+dist-installer/
+
 # Temporary Files
 scratch/
 *.tmp
