@@ -5,7 +5,7 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from reaper.collectors.providers.azure_collector import AzureCollector
+from reaper.collectors.providers.azure_collector import get_azure_collector
 from reaper.utils.error_handler import get_logger
 from reaper.web.app_async import is_first_run as app_is_first_run, settings_state
 
@@ -42,7 +42,7 @@ async def calculate_target_margin(request: Request):
             )
 
         def _fetch_tmf_data():
-            c = AzureCollector()
+            c = get_azure_collector()
             return (
                 c.get_resource_cost_summary(),
                 c.get_vm_inventory(),
@@ -522,7 +522,7 @@ async def get_current_spend(request: Request):
             try:
 
                 def _fetch_cost_data():
-                    c = AzureCollector()
+                    c = get_azure_collector()
                     return c.get_resource_cost_summary(), c.get_cost_vs_budget()
 
                 resource_cost_summary, cost_data = await asyncio.to_thread(_fetch_cost_data)

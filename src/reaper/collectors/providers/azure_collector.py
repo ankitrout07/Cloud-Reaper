@@ -3222,3 +3222,32 @@ if __name__ == "__main__":
         print("No snapshots found.")
     for snap in snaps:
         print(f"Snapshot: {snap['name']} ({snap['size_gb']}GB) - Location: {snap['location']}")
+
+
+# ---------------------------------------------------------------------------
+# Shared collector cache
+# ---------------------------------------------------------------------------
+# AzureCollector.__init__ eagerly builds ~9 azure-mgmt clients plus the
+# DefaultAzureCredential chain. Web request handlers previously constructed a
+# fresh instance per call (~35 call sites), paying that setup cost on every
+# API request and every metrics-worker tick. Azure SDK clients are
+# thread-safe, so one collector per subscription can be shared safely.
+#
+# NOTE: Callers that mutate ``collector.subscription_id`` (multi-subscription
+# scan loops) must keep constructing a fresh ``AzureCollector()`` — the SDK
+# clients are bound to the subscription at construction time anyway.
+_COLLECTOR_CACHE: dict[str, AzureCollector] = {}
+_COLLECTOR_LOCK = threading.Lock()
+
+
+def get_azure_collector(subscription_id: str | None = None) -> AzureCollector:
+    """Return a shared AzureCollector for the given (or env-configured) subscription."""
+    sub_id = subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID")
+    if not sub_id:
+        raise ValueError("AZURE_SUBSCRIPTION_ID is required to initialize AzureCollector")
+    with _COLLECTOR_LOCK:
+        collector = _COLLECTOR_CACHE.get(sub_id)
+        if collector is None:
+            collector = AzureCollector(subscription_id=sub_id)
+            _COLLECTOR_CACHE[sub_id] = collector
+        return collector

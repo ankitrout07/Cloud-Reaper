@@ -2,7 +2,7 @@ import asyncio
 
 from fastapi import Request
 
-from reaper.collectors.providers.azure_collector import AzureCollector
+from reaper.collectors.providers.azure_collector import get_azure_collector
 from reaper.engine.core.cost import ResourceMetrics
 from reaper.web.app_async import calc, is_first_run
 
@@ -26,7 +26,7 @@ class CostOptimizationService:
             if provider == "azure":
 
                 def _get_collector():
-                    return AzureCollector()
+                    return get_azure_collector()
 
                 collector = await asyncio.to_thread(_get_collector)
             else:

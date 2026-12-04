@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
 
-from reaper.collectors.providers.azure_collector import AzureCollector
+from reaper.collectors.providers.azure_collector import get_azure_collector
 from reaper.engine.core.calculator import SpotEvictionPredictor
 from reaper.engine.core.economics import RegionalArbitrage
 from reaper.engine.models.resources import (
@@ -32,7 +32,7 @@ router = APIRouter(tags=["finops"])
 
 def _run_collector(method_name: str):
     """Helper function to run AzureCollector methods synchronously."""
-    c = AzureCollector()
+    c = get_azure_collector()
     method = getattr(c, method_name, None)
     if method and callable(method):
         return method()
@@ -47,7 +47,7 @@ async def get_budget_data(request: Request):
 
         # Get actual spend data from Azure Collector if available
         def _fetch_cost_data():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_cost_vs_budget()
 
         try:
@@ -122,7 +122,7 @@ async def get_budget_chart_data(request: Request):
     try:
 
         def _fetch_chart_data():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_cost_vs_budget_chart()
 
         try:
@@ -153,7 +153,7 @@ async def get_commitments_data(request: Request):
     try:
 
         def _fetch_commitments():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_active_commitments(), c.get_ri_coverage(), c.get_ri_recommendations()
 
         try:
@@ -193,7 +193,7 @@ async def get_issues_data(request: Request):
     try:
 
         def _fetch_issues():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_cost_governance_issues()
 
         try:
@@ -457,7 +457,7 @@ async def anomalies(request: Request):
     try:
 
         def _get_anomalies():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_anomaly_data()
 
         data = await asyncio.to_thread(_get_anomalies)
@@ -556,7 +556,7 @@ async def ri_advisor(request: Request):
     try:
 
         def _get_candidates():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_ri_sp_candidates()
 
         candidates = await asyncio.to_thread(_get_candidates)
@@ -575,7 +575,7 @@ async def cold_storage(request: Request):
     try:
 
         def _get_buckets():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_cold_storage_candidates()
 
         buckets = await asyncio.to_thread(_get_buckets)
@@ -594,7 +594,7 @@ async def modernization(request: Request):
     try:
 
         def _get_suggestions():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_modernization_candidates()
 
         suggestions = await asyncio.to_thread(_get_suggestions)
@@ -613,7 +613,7 @@ async def policy_violations(request: Request):
     try:
 
         def _get_violations():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_policy_violations()
 
         violations = await asyncio.to_thread(_get_violations)
@@ -632,7 +632,7 @@ async def budget_status(request: Request):
     try:
 
         def _get_budget_status():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_budget_status()
 
         budgets = await asyncio.to_thread(_get_budget_status)
@@ -662,7 +662,7 @@ async def burn_rate_forecast(request: Request):
     try:
 
         def _get_forecast():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_burn_rate_forecast()
 
         forecast = await asyncio.to_thread(_get_forecast)
@@ -675,7 +675,7 @@ async def virtual_tags(request: Request):
     try:
 
         def _get_virtual_tags():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_virtual_tags()
 
         virtual_tags = await asyncio.to_thread(_get_virtual_tags)
@@ -708,7 +708,7 @@ async def approve_reap(request: Request):
             )
 
         def _execute_reap():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.execute_reap(res_id, res_type)
 
         return await asyncio.to_thread(_execute_reap)
@@ -738,7 +738,7 @@ async def utilization(request: Request):
     try:
 
         def _get_utilization():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_utilization_report()
 
         report = await asyncio.to_thread(_get_utilization)

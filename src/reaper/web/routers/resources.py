@@ -468,8 +468,8 @@ async def search_resources(request: Request):
         status_filter = request.query_params.get("status", "").strip()
 
         def _fetch_resources():
-            from reaper.collectors.providers.azure_collector import AzureCollector
-            c = AzureCollector()
+            from reaper.collectors.providers.azure_collector import get_azure_collector
+            c = get_azure_collector()
             return c.get_all_resources_via_resource_graph()
 
         all_resources = await asyncio.to_thread(_fetch_resources)

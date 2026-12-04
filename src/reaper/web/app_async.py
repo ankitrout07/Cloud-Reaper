@@ -71,7 +71,10 @@ from reaper.collectors.prices.catalog import (
     start_catalog_warmup,
     warm_catalog,
 )
-from reaper.collectors.providers.azure_collector import AzureCollector
+from reaper.collectors.providers.azure_collector import (
+    AzureCollector,
+    get_azure_collector,
+)
 from reaper.collectors.utils.auth_check import check_azure_status
 from reaper.engine.core.architect import AIArchitectManager, resolve_component_costs
 from reaper.engine.core.calculator import CostCalculator
@@ -489,7 +492,7 @@ async def background_metrics_worker():
                 if not is_first_run():
 
                     def _get_cpu():
-                        c = AzureCollector()
+                        c = get_azure_collector()
                         return c.get_live_subscription_cpu_average(max_vms=6)
 
                     cpu_usage = await asyncio.to_thread(_get_cpu)
@@ -565,7 +568,7 @@ ENV_PATH = str(_repo_root() / ".env")
 
 def _run_collector(method_name: str, *args, **kwargs) -> Any:
     """Helper to run AzureCollector methods in thread pool to avoid blocking event loop."""
-    c = AzureCollector()
+    c = get_azure_collector()
     method = getattr(c, method_name)
     return method(*args, **kwargs)
 
@@ -661,7 +664,7 @@ async def _get_cached_user_info(request: Request) -> tuple[str, str]:
     try:
 
         def _get_user_info():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_user_name(), c.get_subscription_name()
 
         user_name, sub_name = await asyncio.to_thread(_get_user_info)
@@ -913,7 +916,7 @@ async def get_dashboard_metrics(request: Request):
     try:
 
         def _get_real_metrics():
-            c = AzureCollector()
+            c = get_azure_collector()
             # Fetch real metrics if available
             try:
                 idle_vms = c.get_idle_vms(cpu_threshold=5.0)
@@ -1154,7 +1157,7 @@ async def api_dashboard_finops_charts(request: Request, resource_group: Optional
     try:
 
         def _fetch_charts():
-            c = AzureCollector()
+            c = get_azure_collector()
             budget = float(settings_state.get("budget_threshold", 1000.0))
             return c.get_finops_dashboard_snapshot(monthly_budget=budget, resource_group=resource_group)
 
@@ -1188,7 +1191,7 @@ async def api_dashboard_scopes(request: Request):
 
     try:
         def _fetch_scopes():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.get_resource_groups()
 
         scopes = await asyncio.to_thread(_fetch_scopes)
@@ -1228,7 +1231,7 @@ def auth_status():
 @app.get("/api/rightsizing")
 async def get_rightsizing(request: Request):
     def _get_collector():
-        return AzureCollector()
+        return get_azure_collector()
 
     az = await asyncio.to_thread(_get_collector)
 
@@ -1305,6 +1308,7 @@ async def _async_perform_subscription_scan(target_subs: list[str], events: list[
     """
 
     def _get_collector():
+        # Fresh instance: this scan mutates az.subscription_id per subscription
         return AzureCollector()
 
     az = await asyncio.to_thread(_get_collector)
@@ -1408,6 +1412,7 @@ def _python_fallback_scan(az: Any, results: dict) -> None:
 
 def perform_subscription_scan(target_subs, events):
     # Note: This is a sync function called from sync context, so blocking AzureCollector is acceptable
+    # Fresh instance: this scan mutates az.subscription_id per subscription
     az = AzureCollector()
     results = {
         "vms_count": 0,
@@ -1769,7 +1774,7 @@ async def get_regional_prices(request: Request):
             )
 
         def _fetch_prices():
-            c = AzureCollector()
+            c = get_azure_collector()
             return c.fetch_regional_prices(sku, region)
 
         prices = await asyncio.to_thread(_fetch_prices)
@@ -1986,10 +1991,10 @@ async def handle_start_log_stream(sid, data):
     collector_messages = ["🔍 Checking Cloud-Reaper collectors..."]
 
     try:
-        from reaper.collectors.providers.azure_collector import AzureCollector
+        from reaper.collectors.providers.azure_collector import get_azure_collector
 
         def _get_collector():
-            return AzureCollector()
+            return get_azure_collector()
 
         az = await asyncio.to_thread(_get_collector)
         collector_messages.append("✅ AzureCollector initialized successfully")
