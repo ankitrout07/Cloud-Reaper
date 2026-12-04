@@ -4,6 +4,40 @@ A comprehensive, workstation-specific guide for setting up and running Cloud-Rea
 
 ---
 
+## 🪟 Method 0 — Windows Installer (Easiest)
+
+Cloud-Reaper ships as a self-contained Windows installer — **no Python, Go, or Docker required** on the target machine.
+
+### Install
+
+1. Run `CloudReaper-Setup-<version>.exe` (built via `installer\build.ps1` — see below).
+2. The installer places the app in `%LOCALAPPDATA%\Programs\Cloud-Reaper` — **no admin rights required**.
+3. Launch **Cloud-Reaper** from the Start Menu (or optional desktop shortcut).
+
+The launcher automatically starts the Go unified engine on port `7070` and the dashboard at **http://127.0.0.1:5001**, then opens your browser.
+
+### Configure
+
+- Copy `.env.example` → `.env` in the install directory to set cloud credentials and AI keys (all optional — the app works without them).
+- The SQLite database lives at `<install>\data\reaper.db` and is shared by both the Python and Go runtimes.
+- Uninstall via Start Menu → Cloud-Reaper → Uninstall (or Windows Settings → Apps).
+
+### Building the installer (dev machines)
+
+```powershell
+# Prerequisites: Python 3.12+ venv with requirements installed, Go 1.26+, Inno Setup 6
+.\installer\build.ps1                  # full build: Go engine → PyInstaller → Inno Setup
+.\installer\build.ps1 -SkipGo          # reuse existing bin\reaper-engine.exe
+.\installer\build.ps1 -SkipPyInstaller # reuse existing dist\CloudReaper\
+.\installer\build.ps1 -Version 1.1.0   # custom version
+```
+
+Output: `dist-installer\CloudReaper-Setup-<version>.exe`
+
+> **Note:** The installer excludes heavy optional dependencies (torch, sentence-transformers, FAISS, xgboost, lightgbm, weasyprint) — local semantic search and PDF BOM export degrade gracefully. Unsigned binaries may be blocked by enterprise App Control/Device Guard policies.
+
+---
+
 ## 🛠️ Prerequisites
 
 Install the following before starting:
@@ -23,9 +57,9 @@ az login
 
 ---
 
-## ⚡ Method 1 — Universal Bootstrap (Recommended)
+## ⚡ Method 1 — Universal Bootstrap (Source Install)
 
-Works on **macOS, Linux, and Windows** with a single command.
+Works on **macOS, Linux, and Windows** with a single command. Use this when running from a source checkout (developers, or platforms without an installer).
 
 ```bash
 # Clone the repository
@@ -222,6 +256,7 @@ safety check --file requirements.txt
 | `go: command not found` | Go not in PATH | Add Go to PATH: `export PATH=$PATH:/usr/local/go/bin` |
 | `reaper-engine: permission denied` | Binary not executable | `chmod +x src/engine-go/reaper-engine` |
 | `az: command not found` | Azure CLI not installed | Follow [Azure CLI install guide](https://learn.microsoft.com/cli/azure/install-azure-cli) |
+| `Application Control policy has blocked this file` | Unsigned exe/DLL blocked by org policy (Device Guard / WDAC) | Ask IT to allow-list `CloudReaper.exe` / `reaper-engine.exe`, or sign the binaries |
 | `403 Forbidden` on Azure calls | Expired token / wrong subscription | Re-run `az login && az account set --subscription <id>` |
 
 ---
