@@ -284,6 +284,13 @@ Cloud-Reaper/
 │           │   └── token_bucket_test.go  # Rate limiter unit tests
 │           ├── db/                   # Database bridge (WAL mode, busy timeout, pool capping)
 │           └── models/               # Shared Go resource model
+├── installer/                # Windows installer packaging
+│   ├── CloudReaper.iss           # Inno Setup script (per-user install, no admin)
+│   ├── build.ps1                 # One-command build: Go → PyInstaller → Inno Setup
+│   └── env.example               # Default .env template shipped with the installer
+├── packaging/
+│   ├── reaper_launcher.py        # Desktop launcher (Go unified engine + uvicorn)
+│   └── cloud_reaper.spec         # PyInstaller spec for the Windows bundle
 ├── tests/
 │   ├── unit/                   # Python unit tests (including test_inventory_snapshot_and_sqlite.py)
 │   ├── integration/            # Integration smoke tests
@@ -385,6 +392,30 @@ For detailed IAM policies and security configuration, see [Security & IAM Polici
 - `AI_BACKEND` — AI backend selection: `gemini`, `openai`, or `ensemble` (default: `gemini`)
 
 **⚠️ Security Note**: Cloud-Reaper uses a security-first architecture. Start with read-only IAM policies (Reader/Viewer/ReadOnlyAccess) and dry-run mode enabled. See [Security & IAM Policies](docs/SECURITY_IAM_POLICIES.md) for detailed configuration guidance.
+
+### Windows Installer (Inno Setup)
+
+For end users on Windows, Cloud-Reaper ships as a self-contained installer — no Python, Go, or Docker required on the target machine.
+
+**Building the installer** (on a dev machine with Python 3.12+, Go 1.26+, and [Inno Setup 6](https://jrsoftware.org/isdl.php)):
+
+```powershell
+.\installer\build.ps1                 # full build: Go engine → PyInstaller → Inno Setup
+.\installer\build.ps1 -SkipGo         # reuse existing bin\reaper-engine.exe
+.\installer\build.ps1 -Version 1.1.0  # custom version string
+```
+
+This produces **`dist-installer\CloudReaper-Setup-<version>.exe`**.
+
+**Installing on a target machine:**
+
+1. Run `CloudReaper-Setup-<version>.exe` — installs per-user to `%LOCALAPPDATA%\Programs\Cloud-Reaper` (no admin rights required).
+2. Launch **Cloud-Reaper** from the Start Menu (or the optional desktop shortcut).
+3. The launcher automatically starts the Go unified engine on port `7070` and the dashboard at **http://127.0.0.1:5001**, then opens your browser.
+
+The install includes the bundled Python runtime, the Go performance engine (`bin\reaper-engine.exe`), Jinja templates, static assets, `docs\` for RAG search, and a `.env.example` template — copy it to `.env` in the install directory to configure cloud credentials and AI keys. The SQLite database lives in `<install>\data\reaper.db` and is shared by both runtimes.
+
+> **Note:** Heavy optional dependencies (torch, sentence-transformers, FAISS, xgboost, lightgbm, weasyprint) are excluded from the installer bundle to keep it small — their features degrade gracefully. To include them, remove them from `excludes` in `packaging/cloud_reaper.spec`. Unsigned binaries may be blocked by enterprise App Control/Device Guard policies — contact your IT admin to allow-list or sign them.
 
 ### One-Command Setup (`bootstrap.py`)
 
