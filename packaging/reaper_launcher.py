@@ -40,16 +40,33 @@ def _engine_binary(root: Path) -> Path | None:
 
 def main() -> int:
     root = install_root()
+    # Resolve .env, docs/, data/ etc. relative to the install root regardless
+    # of the caller's working directory (desktop shortcuts, CLI, tests).
+    os.chdir(root)
+
+    # Load <root>/.env into os.environ BEFORE spawning the Go engine so both
+    # runtimes see the same credentials (the Go subprocess does not read .env
+    # itself, and app_async's own load_dotenv() won't override these values).
+    env_file = root / ".env"
+    if env_file.is_file():
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(env_file)
+        except ImportError:
+            pass
+
     go_port = os.getenv("REAPER_GO_BRIDGE_PORT", "7070")
     host = os.getenv("FLASK_HOST", "127.0.0.1")
     web_port = int(os.getenv("FLASK_PORT", "5001"))
     dashboard_url = f"http://{host}:{web_port}"
 
-    env = os.environ.copy()
     # Ensure both runtimes agree on the SQLite location even if cwd differs.
+    # setdefault keeps an explicit DATABASE_URL (env or .env) authoritative.
     db_file = (root / "data" / "reaper.db").resolve().as_posix()
-    env.setdefault("DATABASE_URL", f"sqlite:///{db_file}")
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{db_file}")
     (root / "data").mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
 
     engine_proc: subprocess.Popen | None = None
     engine = _engine_binary(root)

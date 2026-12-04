@@ -473,8 +473,8 @@ class TestSearchRoutes(unittest.TestCase):
         """Test that the /docs route renders successfully."""
         response = self.client.get("/docs")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Audit Logs &amp; Change Tracking", response.content)
-        self.assertIn(b"Attribution Stability Index", response.content)
+        self.assertIn(b"Documentation v3.2", response.content)
+        self.assertIn(b"Anomaly Explainer Enhancements", response.content)
 
     @patch("reaper.web.search_router.search_engine")
     def test_handle_docs_search(self, mock_search_engine):

@@ -63,10 +63,9 @@ try {
     # ------------------------------------------------------------------
     # 3. Inno Setup compile
     # ------------------------------------------------------------------
-    $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-    if (-not $iscc) {
-        $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-    }
+    $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+    if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+    if (-not (Test-Path $iscc)) { $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" }
     if (-not (Test-Path $iscc)) {
         throw "Inno Setup 6 not found. Install it from https://jrsoftware.org/isdl.php"
     }

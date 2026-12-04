@@ -13,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 import httpx
 
+# This module is a standalone script (run: python tests/integration/test_go_integration.py)
+# that requires live Go servers on ports 7070-7073. It is not a pytest test.
+__test__ = False
+
 
 async def test_go_server_health():
     """Test health endpoints of all Go servers"""

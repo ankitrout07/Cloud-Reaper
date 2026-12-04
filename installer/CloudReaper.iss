@@ -16,7 +16,9 @@
 ; =============================================================================
 
 #define MyAppName      "Cloud-Reaper"
-#define MyAppVersion   "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion   "1.0.0"
+#endif
 #define MyAppPublisher "ankitrout07"
 #define MyAppURL       "https://github.com/ankitrout07/Cloud-Reaper"
 #define MyAppExeName   "CloudReaper.exe"
