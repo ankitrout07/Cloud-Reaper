@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import datetime
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from reaper.collectors.providers.azure_collector import AzureCollector
 from reaper.engine.core.cost_optimizer import (
     ComprehensiveCostOptimizer,
     Priority,
-    ResourceMetrics,
 )
 from reaper.engine.core.cost_reporter import AutomatedCostReporter, ReportFormat, ReportPeriod
 from reaper.utils.error_handler import get_logger
@@ -33,7 +30,8 @@ router = APIRouter(tags=["cost_optimization"])
 @router.post("/api/cost-optimization/analyze")
 async def analyze_cost_optimization(request: Request):
     from reaper.services.cost_optimization_service import CostOptimizationService
-    service = CostOptimizationService()
+
+    service = CostOptimizationService(optimizer=cost_optimizer)
     return await service.analyze_cost_optimization(request)
 
 @router.get("/api/cost-optimization/summary")

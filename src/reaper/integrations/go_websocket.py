@@ -6,8 +6,9 @@ Provides Python interface to the Go-based WebSocket batching system
 import asyncio
 import inspect
 import json
+import httpx
 import websockets
-from typing import Any, Callable, Coroutine
+from typing import Any, Callable
 
 from reaper.integrations.go_bridge_base import (
     BaseGoBridge,
@@ -38,6 +39,7 @@ class WebSocketClient:
         self._connected = False
         self._reconnect_attempts = 0
         self._max_reconnect_attempts = 5
+        self._listen_task: asyncio.Task[None] | None = None
 
     async def connect(self) -> bool:
         """Connect to the WebSocket server."""
@@ -100,7 +102,7 @@ class WebSocketClient:
             print(f"[WebSocket Client] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
             if await self.connect():
-                asyncio.create_task(self.listen())
+                self._listen_task = asyncio.create_task(self.listen())
 
     def add_message_handler(self, handler: Callable):
         """Add a message handler callback."""
@@ -117,9 +119,16 @@ class WebSocketClient:
         return self._connected
 
     async def get_connected_clients(self) -> list[dict[str, Any]]:
-        """Get information about connected clients from the server."""
-        async with websockets.connect(f"ws://{self.host}:{self.port}/ws/metrics") as ws:
-            # This is a placeholder - actual implementation would use HTTP API
+        """Get information about connected clients from the Go broadcaster HTTP API."""
+        url = f"http://{self.host}:{self.port}/api/ws/clients"
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                clients = payload.get("clients", [])
+                return clients if isinstance(clients, list) else []
+        except Exception:
             return []
 
 

@@ -41,14 +41,15 @@ DOWNGRADE_PATHS = {
 
 class KnapsackCopilotEngine:
     def __init__(self):
-        # Use Gemini cloud API (default)
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise ValueError(
-                "CRITICAL: GEMINI_API_KEY environment variable is missing from runtime context."
-            )
-        self.client = genai.Client(api_key=api_key)
+        self.backend_mode = os.getenv("AI_BACKEND", "gemini").strip().lower()
         self.model_identity = "gemini-2.5-flash"
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+
+        self.client = genai.Client(api_key=api_key) if api_key else None
+        self.openai_key = (
+            openai_key if openai_key and openai_key != "your_openai_api_key_here" else None
+        )
 
         self._cache: dict[tuple[str, str, float], OptimizationBlueprintSchema] = {}
         self._cache_lock = threading.Lock()
@@ -341,18 +342,55 @@ class KnapsackCopilotEngine:
             f"{pricing_cheat_sheet}"
         )
 
-        # Use Gemini cloud API
-        response = self.client.models.generate_content(
-            model=self.model_identity,
-            contents=f"Workload Goal Specification: {user_intent}",
-            config=types.GenerateContentConfig(
-                system_instruction=system_rules,
-                response_mime_type="application/json",
-                response_schema=OptimizationBlueprintSchema,
-                temperature=0.1,  # Enforces rigid structural and mathematical compliance
-            ),
-        )
-        result = OptimizationBlueprintSchema.model_validate_json(response.text)
+        # Generate blueprint via configured AI backend (Gemini / OpenAI / Ensemble) or offline fallback
+        result: OptimizationBlueprintSchema | None = None
+        use_openai_first = self.backend_mode == "openai" and self.openai_key is not None
+
+        if not use_openai_first and self.client is not None:
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model_identity,
+                    contents=f"Workload Goal Specification: {user_intent}",
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_rules,
+                        response_mime_type="application/json",
+                        response_schema=OptimizationBlueprintSchema,
+                        temperature=0.1,
+                    ),
+                )
+                result = OptimizationBlueprintSchema.model_validate_json(response.text)
+            except Exception:
+                if self.backend_mode not in ("ensemble", "openai") or not self.openai_key:
+                    raise
+
+        if result is None and self.openai_key is not None:
+            from openai import OpenAI
+
+            oai_client = OpenAI(api_key=self.openai_key)
+            oai_resp = oai_client.chat.completions.create(
+                model="gpt-4o-mini",
+                temperature=0.1,
+                response_format={"type": "json_object"},
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            f"{system_rules}\n\n"
+                            "Return JSON matching keys: system_architecture_overview, "
+                            "max_budget_boundary, calculated_total_cost, efficiency_index_score, "
+                            "infrastructure_components (name, service_type, sku_size, quantity, "
+                            "monthly_cost, perf_factor), production_terraform_hcl."
+                        ),
+                    },
+                    {"role": "user", "content": f"Workload Goal Specification: {user_intent}"},
+                ],
+            )
+            result = OptimizationBlueprintSchema.model_validate_json(
+                oai_resp.choices[0].message.content or "{}"
+            )
+
+        if result is None:
+            result = self._offline_knapsack_fallback(cloud_provider, user_intent, budget_limit)
 
         # Recalculate & scale-down heuristic correction loop
         iteration = 0
@@ -419,16 +457,75 @@ class KnapsackCopilotEngine:
 
         return result
 
+    def _offline_knapsack_fallback(
+        self, cloud_provider: str, user_intent: str, budget_limit: float
+    ) -> OptimizationBlueprintSchema:
+        """Synthesize a budget-bounded blueprint locally when no AI API key is configured."""
+        from reaper.engine.copilot.schemas import ItemizedComponent
+
+        prov = cloud_provider.lower().strip()
+        if prov not in DOWNGRADE_PATHS:
+            prov = "azure"
+
+        compute_sku = DOWNGRADE_PATHS[prov]["compute"][-1]
+        storage_sku = DOWNGRADE_PATHS[prov]["storage"][0]
+        compute_cost = self._calculate_component_cost(prov, "compute", compute_sku, 1)
+        storage_cost = self._calculate_component_cost(prov, "storage", storage_sku, 1)
+
+        qty = max(1, int(budget_limit // max(compute_cost, 1.0)))
+        if qty * compute_cost + storage_cost > budget_limit and qty > 1:
+            qty -= 1
+
+        components = [
+            ItemizedComponent(
+                name="app-compute",
+                service_type="compute",
+                sku_size=compute_sku,
+                quantity=qty,
+                monthly_cost=round(compute_cost * qty, 2),
+                perf_factor="Offline knapsack compute allocation",
+            )
+        ]
+        total = compute_cost * qty
+        if total + storage_cost <= budget_limit:
+            components.append(
+                ItemizedComponent(
+                    name="app-storage",
+                    service_type="storage",
+                    sku_size=storage_sku,
+                    quantity=1,
+                    monthly_cost=round(storage_cost, 2),
+                    perf_factor="Persistent block/object storage",
+                )
+            )
+            total += storage_cost
+
+        hcl = (
+            f'# Offline synthesized blueprint for {prov.upper()}\n'
+            f'resource "{prov}_compute" "app" {{\n'
+            f"  count = {qty}\n"
+            f'  size  = "{compute_sku}"\n'
+            f'  tags  = {{ Env = "sandbox", Owner = "ankit" }}\n'
+            f"}}"
+        )
+        return OptimizationBlueprintSchema(
+            system_architecture_overview=f"Offline budget-bounded {prov.upper()} stack for: {user_intent}",
+            max_budget_boundary=budget_limit,
+            calculated_total_cost=round(total, 2),
+            efficiency_index_score=80,
+            infrastructure_components=components,
+            production_terraform_hcl=hcl,
+        )
+
 
 class AnomalyTriager:
     def __init__(self):
-        # Use Gemini cloud API (default)
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise ValueError(
-                "CRITICAL: GEMINI_API_KEY environment variable is missing from runtime context."
-            )
-        self.client = genai.Client(api_key=api_key)
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        self.client = genai.Client(api_key=api_key) if api_key else None
+        self.openai_key = (
+            openai_key if openai_key and openai_key != "your_openai_api_key_here" else None
+        )
         self.model_identity = "gemini-2.5-flash"
 
     @retry(
@@ -458,16 +555,38 @@ class AnomalyTriager:
         )
 
         try:
-            # Use Gemini cloud API
-            response = self.client.models.generate_content(
-                model=self.model_identity,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_rules,
+            text = ""
+            if self.client is not None:
+                response = self.client.models.generate_content(
+                    model=self.model_identity,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_rules,
+                        temperature=0.4,
+                    ),
+                )
+                text = str(response.text).strip()
+            elif self.openai_key is not None:
+                from openai import OpenAI
+
+                oai_client = OpenAI(api_key=self.openai_key)
+                oai_resp = oai_client.chat.completions.create(
+                    model="gpt-4o-mini",
                     temperature=0.4,
-                ),
-            )
-            text = str(response.text).strip()
+                    messages=[
+                        {"role": "system", "content": system_rules},
+                        {"role": "user", "content": prompt},
+                    ],
+                )
+                text = str(oai_resp.choices[0].message.content or "").strip()
+            else:
+                return (
+                    f"<p>Spend anomaly detected in <strong>{service_name}</strong> "
+                    f"(${cost:.2f}, {deviation} vs average). Inspect recent autoscaling, "
+                    f"unattached disks, and cross-AZ egress.</p>"
+                    f"<p><a href='#' class='text-cyan-400 font-bold underline cursor-pointer'>"
+                    f"Click here to apply the Terraform fix</a></p>"
+                )
 
             # Clean up markdown formatting if present
             if text.startswith("```html"):

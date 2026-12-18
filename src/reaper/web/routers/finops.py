@@ -759,90 +759,174 @@ async def utilization(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
+@router.get("/api/finops/spot-prediction")
 async def spot_prediction(request: Request):
     try:
+        from reaper.engine.core.workload import SpotAdvisor
+
         instance_id = request.query_params.get("instance_id", "vm-spot-worker-01")
         region = request.query_params.get("region", "eastus")
+        sku = request.query_params.get("sku", "Standard_D4s_v5")
 
-        predictor = SpotEvictionPredictor()
+        advisor_risk = SpotAdvisor().get_interruption_risk(sku, region)
+        base_prob = float(str(advisor_risk.get("interruption_probability", "20%")).rstrip("%")) / 100.0
 
-        # Derive stable, dynamic pseudo-telemetry metrics cryptographically from instance properties
-        import hashlib
-
-        hash_seed = hashlib.sha256(f"{instance_id}-{region}".encode()).hexdigest()
-        val1 = int(hash_seed[0:4], 16) % 100 / 100.0  # price_volatility: 0.0 to 1.0
-        val2 = int(hash_seed[4:8], 16) % 100 / 100.0  # demand_index: 0.0 to 1.0
-        val3 = int(hash_seed[8:12], 16) % 100  # region_capacity: 0 to 100
+        def _float_param(name: str, default: float) -> float:
+            raw = request.query_params.get(name)
+            if raw is None or raw == "":
+                return default
+            return float(raw)
 
         telemetry = {
-            "price_volatility": round(val1, 2),
-            "demand_index": round(val2, 2),
-            "region_capacity": float(val3),
+            "price_volatility": round(_float_param("price_volatility", min(base_prob * 1.2, 1.0)), 2),
+            "demand_index": round(_float_param("demand_index", base_prob), 2),
+            "region_capacity": round(_float_param("region_capacity", max(10.0, (1.0 - base_prob) * 100.0)), 2),
         }
+        predictor = SpotEvictionPredictor()
         result = predictor.monitor_and_trigger(instance_id, region, telemetry)
+        result["advisor"] = advisor_risk
         return {"status": "success", "prediction": result}
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
+
+def _load_k8s_clusters_from_snapshot() -> tuple[list[dict] | None, list[dict] | None]:
+    """Build KubernetesOptimizer cluster inputs from DB snapshot if K8s/AKS clusters exist."""
+    from reaper.engine.models.resources import CloudResource
+
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(CloudResource)
+            .filter(
+                (CloudResource.provider == "k8s")
+                | (CloudResource.resource_type.ilike("%aks%"))
+                | (CloudResource.resource_type.ilike("%kubernetes%"))
+                | (CloudResource.resource_type.ilike("%managedclusters%"))
+            )
+            .all()
+        )
+    finally:
+        db.close()
+
+    if not rows:
+        return None, None
+
+    bp_clusters: list[dict] = []
+    hib_clusters: list[dict] = []
+    for row in rows:
+        attrs = row.cost_attributes or {}
+        name = str(attrs.get("name") or row.id.rsplit("/", 1)[-1])
+        rg = str(attrs.get("resource_group") or attrs.get("rg") or row.region or "default")
+        nodes = attrs.get("nodes")
+        if isinstance(nodes, list) and nodes:
+            bp_clusters.append({"cluster_name": name, "resource_group": rg, "nodes": nodes})
+        else:
+            node_count = max(1, int(attrs.get("node_count") or 1))
+            cpu_val = float(attrs.get("cpu_utilization", attrs.get("usage", 30.0)))
+            mem_val = float(attrs.get("memory_utilization", 40.0))
+            bp_clusters.append(
+                {
+                    "cluster_name": name,
+                    "resource_group": rg,
+                    "nodes": [
+                        {
+                            "name": f"{name}-node-{idx + 1}",
+                            "cpu_util": cpu_val,
+                            "mem_util": mem_val,
+                            "status": "Ready",
+                        }
+                        for idx in range(node_count)
+                    ],
+                }
+            )
+        tags = attrs.get("tags") or {}
+        env_raw = str(tags.get("env") or tags.get("environment") or attrs.get("environment") or "Dev")
+        env = "Prod" if "prod" in env_raw.lower() else ("Sandbox" if "sandbox" in env_raw.lower() else "Dev")
+        monthly_cost = float(attrs.get("estimated_cost") or 0.0)
+        hib_clusters.append(
+            {
+                "cluster_name": name,
+                "env": env,
+                "cost_per_hour": round(monthly_cost / 730.0, 4) if monthly_cost > 0 else 1.0,
+                "status": str(attrs.get("status") or "Running"),
+            }
+        )
+    return bp_clusters, hib_clusters
+
+
+@router.get("/api/finops/k8s/bin-packing")
 async def k8s_bin_packing(request: Request):
     try:
         from reaper.engine.core.workload import KubernetesOptimizer
 
+        bp_clusters, _ = await asyncio.to_thread(_load_k8s_clusters_from_snapshot)
         optimizer = KubernetesOptimizer()
-        return {"status": "success", "bin_packing": optimizer.get_bin_packing_assessment()}
+        return {
+            "status": "success",
+            "source": "snapshot" if bp_clusters else "default",
+            "bin_packing": optimizer.get_bin_packing_assessment(clusters=bp_clusters),
+        }
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
+
+@router.get("/api/finops/k8s/hibernation")
 async def k8s_hibernation(request: Request):
     try:
         from reaper.engine.core.workload import KubernetesOptimizer
 
+        _, hib_clusters = await asyncio.to_thread(_load_k8s_clusters_from_snapshot)
         optimizer = KubernetesOptimizer()
-        return {"status": "success", "hibernation": optimizer.get_hibernation_status()}
+        return {
+            "status": "success",
+            "source": "snapshot" if hib_clusters else "default",
+            "hibernation": optimizer.get_hibernation_status(clusters=hib_clusters),
+        }
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
+
+@router.get("/api/finops/ai-tokens")
 async def ai_token_tracking(request: Request):
     try:
-        allocations = [
-            {
-                "provider": "OpenAI",
-                "model": "gpt-4o",
-                "department": "Finance-Department -> Core-Banking-API",
-                "tokens_consumed": 12450000,
-                "input_cost_usd": 62.25,
-                "output_cost_usd": 186.75,
-                "total_cost_usd": 249.00,
-                "equivalent_vm_hours": 171.7,
-            },
-            {
-                "provider": "Anthropic",
-                "model": "claude-3-5-sonnet",
-                "department": "Platform-Eng -> AI-Architect",
-                "tokens_consumed": 8900000,
-                "input_cost_usd": 26.70,
-                "output_cost_usd": 133.50,
-                "total_cost_usd": 160.20,
-                "equivalent_vm_hours": 110.5,
-            },
-            {
-                "provider": "Anyscale",
-                "model": "llama-3-70b-instruct",
-                "department": "Data-Eng -> Customer-Sentiment",
-                "tokens_consumed": 45000000,
-                "input_cost_usd": 31.50,
-                "output_cost_usd": 31.50,
-                "total_cost_usd": 63.00,
-                "equivalent_vm_hours": 43.4,
-            },
-        ]
+        from reaper.engine.ai_backends.manager import get_backend_manager
+        from reaper.engine.models.resources import ChatConversation
+
+        def _fetch_ai_usage():
+            db = SessionLocal()
+            try:
+                convs = db.query(ChatConversation).all()
+                return len(convs), sum(len((c.query_text or "") + (c.response_text or "")) for c in convs)
+            finally:
+                db.close()
+
+        conv_count, total_chars = await asyncio.to_thread(_fetch_ai_usage)
+        backend_info = get_backend_manager().get_backend_info()
+        est_tokens = total_chars // 4
+
+        allocations: list[dict] = []
+        if est_tokens > 0:
+            est_cost = round((est_tokens / 1_000_000) * 1.5, 4)
+            allocations.append(
+                {
+                    "provider": backend_info.get("backend_type", "gemini"),
+                    "model": "configured-backend",
+                    "department": "AI-Copilot-Sessions",
+                    "conversations": conv_count,
+                    "tokens_consumed": est_tokens,
+                    "total_cost_usd": est_cost,
+                }
+            )
+
         total_ai_spend = sum(item["total_cost_usd"] for item in allocations)
         return jsonify(
             {
                 "status": "success",
+                "backend": backend_info,
+                "conversations_recorded": conv_count,
                 "allocations": allocations,
-                "total_ai_spend_usd": round(total_ai_spend, 2),
-                "consolidated_report": "AI workloads consolidated. Total AI spend is 12% of total subscription infrastructure cost.",
+                "total_ai_spend_usd": round(total_ai_spend, 4),
             }
         )
     except Exception as e:

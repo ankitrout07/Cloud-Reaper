@@ -473,8 +473,57 @@ PROVIDER_AUTH_STATE = {
 }
 
 
+def _fetch_active_cpu_average() -> float | None:
+    """Fetch live Azure Monitor CPU average, or fall back to DB snapshot CPU for other providers."""
+    active_provider = (PROVIDER_AUTH_STATE.get("provider") or "").lower()
+    if not active_provider:
+        db = SessionLocal()
+        try:
+            conn = (
+                db.query(CloudConnection)
+                .filter_by(is_active=True)
+                .order_by(CloudConnection.updated_at.desc())
+                .first()
+            )
+            if conn:
+                active_provider = (conn.provider_type or "").lower()
+        finally:
+            db.close()
+
+    if active_provider in ("", "azure") and not is_first_run():
+        return get_azure_collector().get_live_subscription_cpu_average(max_vms=6)
+
+    if active_provider in ("aws", "gcp", "k8s", "azure"):
+        from reaper.engine.models.resources import CloudResource
+
+        db = SessionLocal()
+        try:
+            rows = (
+                db.query(CloudResource)
+                .filter(CloudResource.provider == active_provider)
+                .limit(50)
+                .all()
+            )
+            samples = [
+                float(r.cost_attributes["cpu_utilization"])
+                for r in rows
+                if isinstance(r.cost_attributes, dict) and "cpu_utilization" in r.cost_attributes
+            ]
+            if not samples:
+                samples = [
+                    float(r.cost_attributes["usage"])
+                    for r in rows
+                    if isinstance(r.cost_attributes, dict) and "usage" in r.cost_attributes
+                ]
+            if samples:
+                return sum(samples) / len(samples)
+        finally:
+            db.close()
+    return None
+
+
 async def background_metrics_worker():
-    """Fetches Azure Monitor CPU samples and pushes over WebSocket (throttled)."""
+    """Fetches multi-cloud CPU samples and pushes over WebSocket (throttled)."""
     error_count = 0
     max_errors = 5
     backoff_time = SOCKET_METRICS_INTERVAL_SEC
@@ -482,22 +531,15 @@ async def background_metrics_worker():
 
     while True:
         try:
-            import asyncio
-
             await asyncio.sleep(backoff_time)
             now = datetime.datetime.now(datetime.UTC).strftime("%H:%M:%S")
             cpu_usage = None
 
             try:
-                if not is_first_run():
-
-                    def _get_cpu():
-                        c = get_azure_collector()
-                        return c.get_live_subscription_cpu_average(max_vms=6)
-
-                    cpu_usage = await asyncio.to_thread(_get_cpu)
-                    error_count = 0  # Reset error count on success
-                    backoff_time = SOCKET_METRICS_INTERVAL_SEC  # Reset backoff on success
+                cpu_usage = await asyncio.to_thread(_fetch_active_cpu_average)
+                if cpu_usage is not None:
+                    error_count = 0
+                    backoff_time = SOCKET_METRICS_INTERVAL_SEC
             except (ConnectionError, TimeoutError) as e:
                 error_count += 1
                 print(f"[!] Metrics Worker Connection Error ({error_count}/{max_errors}): {e}")
@@ -575,58 +617,31 @@ def _run_collector(method_name: str, *args, **kwargs) -> Any:
 
 
 
-@app.middleware("http")
-async def check_setup(request: Request, call_next):
-    path = request.url.path
-    # Always pass through: static assets, API endpoints, favicons, settings, and
-    # pages that work without a cloud connection (home, pricing, AI builder, about, docs)
-    _no_auth_required = (
-        "/",
-        "/pricing",
-        "/build-with-ai",
-        "/about",
-        "/docs",
-        "/integrations",
-    )
-    if (
-        path.startswith("/static")
-        or path.startswith("/api/")
-        or "favicon" in path
-        or path.startswith("/settings")
-        or path in _no_auth_required
-    ):
-        return await call_next(request)
-    return await call_next(request)
-
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize background tasks and warm up caches."""
-    # Initialize global credential service
+@contextlib.asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    """Initialize background tasks on startup and clean up pools on shutdown."""
     credential_service = get_credential_service()
     logger.info(
         f"Credential service initialized with providers: {list(credential_service.get_all_providers().keys())}"
     )
 
-    # Start background metrics worker
-    asyncio.create_task(background_metrics_worker())
+    metrics_task = asyncio.create_task(background_metrics_worker())
 
-    # Start background task manager
     from reaper.engine.core.background_tasks import background_manager
 
     await background_manager.start()
+    try:
+        yield
+    finally:
+        metrics_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await metrics_task
+        await background_manager.stop()
+        await http_client.aclose()
+        await go_bridge.close_bridge_client()
 
 
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Clean up resources on shutdown."""
-    await http_client.aclose()
-
-    # Stop background task manager
-    from reaper.engine.core.background_tasks import background_manager
-
-    await background_manager.stop()
+app.router.lifespan_context = _app_lifespan
 
 
 @app.get("/favicon.ico")
@@ -790,6 +805,8 @@ async def switch_context(request: Request):
                 "url": url_for("settings", tab="cloud", provider=provider),
             }
         )
+
+    from reaper.web.routers.settings import _set_cloud_env
 
     _set_cloud_env(provider, credentials)
     return jsonify(
@@ -2079,20 +2096,23 @@ app.include_router(cost_optimization_router)
 # page can use relative URLs instead of the hardcoded http://localhost:7070 port.
 # This keeps the visualizer working for remote/Docker clients and through HTTPS
 # reverse proxies.
-_TOPOLOGY_BRIDGE_BASE = f"http://127.0.0.1:{int(os.getenv('REAPER_GO_BRIDGE_PORT', '7070'))}"
+_TOPOLOGY_BRIDGE_HOST = os.getenv("GO_BRIDGE_HOST", "127.0.0.1")
+_TOPOLOGY_BRIDGE_PORT = int(
+    os.getenv("REAPER_GO_BRIDGE_PORT") or os.getenv("GO_BRIDGE_PORT") or "7070"
+)
+_TOPOLOGY_BRIDGE_BASE = f"http://{_TOPOLOGY_BRIDGE_HOST}:{_TOPOLOGY_BRIDGE_PORT}"
 
 
 @app.get("/api/v1/topology/graph")
 async def topology_graph_proxy(request: Request):
-    """Proxy GET /api/v1/topology/graph → Go bridge."""
-    import httpx as _httpx
+    """Proxy GET /api/v1/topology/graph → Go bridge using shared http_client."""
     params = dict(request.query_params)
     try:
-        async with _httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(
-                f"{_TOPOLOGY_BRIDGE_BASE}/api/v1/topology/graph",
-                params=params,
-            )
+        resp = await http_client.get(
+            f"{_TOPOLOGY_BRIDGE_BASE}/api/v1/topology/graph",
+            params=params,
+            timeout=30.0,
+        )
         return Response(
             content=resp.content,
             status_code=resp.status_code,
@@ -2107,16 +2127,15 @@ async def topology_graph_proxy(request: Request):
 
 @app.post("/api/v1/topology/scan")
 async def topology_scan_proxy(request: Request):
-    """Proxy POST /api/v1/topology/scan → Go bridge."""
-    import httpx as _httpx
+    """Proxy POST /api/v1/topology/scan → Go bridge using shared http_client."""
     body = await request.body()
     try:
-        async with _httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                f"{_TOPOLOGY_BRIDGE_BASE}/api/v1/topology/scan",
-                content=body,
-                headers={"Content-Type": request.headers.get("content-type", "application/json")},
-            )
+        resp = await http_client.post(
+            f"{_TOPOLOGY_BRIDGE_BASE}/api/v1/topology/scan",
+            content=body,
+            headers={"Content-Type": request.headers.get("content-type", "application/json")},
+            timeout=120.0,
+        )
         return Response(
             content=resp.content,
             status_code=resp.status_code,

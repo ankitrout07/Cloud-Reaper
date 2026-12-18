@@ -58,7 +58,7 @@ fmt-go:
 
 
 run: install build
-	./scripts/reap.sh
+	$(VENV_PYTHON) bootstrap.py web
 
 clean:
 	rm -rf bin/

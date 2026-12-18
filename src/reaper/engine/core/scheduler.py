@@ -17,6 +17,7 @@ from reaper.engine.core.calculator import RightsizingAgent
 from reaper.engine.core.logic import RightSizer
 from reaper.engine.core.workload import WorkloadPersonality
 from reaper.engine.models.resources import (
+    CloudCommitment,
     OptimizationBaseline,
     get_db_session,
 )
@@ -711,7 +712,8 @@ class FinOpsPipeline:
     ) -> dict[str, Any]:
         """
         Stage 4: Calculate commitment management recommendations based on OPTIMIZED baseline.
-        This prevents wasted capital by evaluating reservations AFTER rightsizing.
+        Evaluates Reserved Instances (production steady-state) and Savings Plans (flexible)
+        against active CloudCommitment coverage, excluding shutdown candidates.
         """
         try:
             if not optimized_baseline.get("entry_count", 0):
@@ -723,46 +725,82 @@ class FinOpsPipeline:
                     },
                 }
 
-            # Commitment Analysis Implementation Guide:
-            #
-            # This section should analyze the optimized baseline to recommend
-            # Reserved Instances (RIs) and Savings Plans (SPs) to maximize savings.
-            #
-            # Implementation Steps:
-            # 1. Query the optimized baseline from SQLite to get rightsized resource recommendations
-            # 2. Calculate commitment coverage based on optimized usage patterns:
-            #    - Identify resources with consistent 24/7 usage patterns (good for RIs)
-            #    - Identify resources with flexible usage patterns (good for SPs)
-            # 3. Analyze historical utilization data to predict future needs
-            # 4. Generate RI/SP purchase recommendations with ROI calculations
-            # 5. Calculate potential savings vs. upfront commitment costs
-            # 6. Avoid recommending commitments for resources that will be deallocated/scaled
-            #
-            # Key metrics to track:
-            # - Compute coverage percentage (how much of the baseline can be covered by commitments)
-            # - Break-even point analysis (when savings exceed commitment cost)
-            # - Risk assessment (what if usage drops below commitment threshold)
-            # - Utilization thresholds (minimum 75% utilization for RI recommendations)
-            #
-            # For now, we return a simplified response with the optimized baseline savings
-            # as a placeholder until full commitment analysis is implemented.
+            with get_db_session() as session:
+                baselines = session.query(OptimizationBaseline).filter_by(provider=provider).all()
+                active_commitments = (
+                    session.query(CloudCommitment)
+                    .filter_by(provider_type=provider, status="ACTIVE")
+                    .all()
+                )
 
-            total_savings = optimized_baseline.get("total_estimated_savings", 0)
+                covered_hourly = sum(float(c.hourly_commitment or 0.0) for c in active_commitments)
+                excluded_shutdowns = 0
+                eligible_hourly_spend = 0.0
+                ri_candidates: list[dict[str, Any]] = []
+                sp_candidates: list[dict[str, Any]] = []
+
+                for entry in baselines:
+                    action = (entry.recommended_action or "").upper()
+                    if "SHUTDOWN" in action or "DEALLOCATE" in action:
+                        excluded_shutdowns += 1
+                        continue
+
+                    base_hourly = float(self.price_book.get(entry.current_sku, 0.1))
+                    post_rightsize_hourly = base_hourly * (0.5 if "DOWN" in action or "BURSTABLE" in action else 1.0)
+                    eligible_hourly_spend += post_rightsize_hourly
+                    avg_cpu = float(entry.current_avg_cpu or 0.0)
+
+                    if entry.environment_type == "production" and avg_cpu >= 30.0:
+                        est_monthly_savings = round(post_rightsize_hourly * 730.0 * 0.38, 2)
+                        ri_candidates.append(
+                            {
+                                "type": "Reserved Instance (1-Year)",
+                                "resource_id": entry.resource_id,
+                                "sku": entry.current_sku,
+                                "hourly_rate": round(post_rightsize_hourly, 4),
+                                "estimated_monthly_savings": est_monthly_savings,
+                                "reason": "Steady production workload on post-rightsized baseline",
+                            }
+                        )
+                    elif avg_cpu >= 15.0:
+                        est_monthly_savings = round(post_rightsize_hourly * 730.0 * 0.22, 2)
+                        sp_candidates.append(
+                            {
+                                "type": "Compute Savings Plan",
+                                "resource_id": entry.resource_id,
+                                "sku": entry.current_sku,
+                                "hourly_rate": round(post_rightsize_hourly, 4),
+                                "estimated_monthly_savings": est_monthly_savings,
+                                "reason": "Flexible non-production/moderate workload suited for Savings Plan",
+                            }
+                        )
+
+            coverage_pct = (
+                min(100.0, round((covered_hourly / eligible_hourly_spend) * 100.0, 1))
+                if eligible_hourly_spend > 0
+                else 0.0
+            )
+            uncovered_hourly = max(0.0, round(eligible_hourly_spend - covered_hourly, 4))
+            recommendations = ri_candidates + sp_candidates
+            projected_commitment_savings = round(
+                sum(rec["estimated_monthly_savings"] for rec in recommendations), 2
+            )
+            total_savings = float(optimized_baseline.get("total_estimated_savings", 0) or 0)
 
             return {
                 "success": True,
                 "commitment_insights": {
                     "baseline_entries": optimized_baseline["entry_count"],
-                    "optimized_monthly_spend": total_savings,
-                    "commitment_recommendation": "Evaluate RIs/SPs based on optimized baseline",
+                    "excluded_shutdown_candidates": excluded_shutdowns,
+                    "eligible_hourly_spend": round(eligible_hourly_spend, 4),
+                    "active_hourly_commitment": round(covered_hourly, 4),
+                    "uncovered_hourly_spend": uncovered_hourly,
+                    "coverage_percentage": coverage_pct,
+                    "optimized_monthly_spend": round(eligible_hourly_spend * 730.0, 2),
+                    "rightsizing_monthly_savings": round(total_savings, 2),
+                    "projected_commitment_monthly_savings": projected_commitment_savings,
                     "avoided_capital_waste": True,
-                    "recommendations": [
-                        {
-                            "type": "Reserved Instance",
-                            "reason": "Based on optimized baseline after rightsizing",
-                            "potential_coverage": "High-value workloads only",
-                        }
-                    ],
+                    "recommendations": recommendations,
                 },
             }
 

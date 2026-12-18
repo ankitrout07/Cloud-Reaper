@@ -38,10 +38,14 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-_BRIDGE_PORT = int(os.getenv("REAPER_GO_BRIDGE_PORT", "7070"))
-_BRIDGE_BASE = f"http://127.0.0.1:{_BRIDGE_PORT}"
+if TYPE_CHECKING:
+    import httpx
+
+_BRIDGE_HOST = os.getenv("GO_BRIDGE_HOST", "127.0.0.1")
+_BRIDGE_PORT = int(os.getenv("REAPER_GO_BRIDGE_PORT") or os.getenv("GO_BRIDGE_PORT") or "7070")
+_BRIDGE_BASE = f"http://{_BRIDGE_HOST}:{_BRIDGE_PORT}"
 _TIMEOUT = float(os.getenv("REAPER_GO_BRIDGE_TIMEOUT", "120"))
 
 # ---------------------------------------------------------------------------
@@ -50,7 +54,7 @@ _TIMEOUT = float(os.getenv("REAPER_GO_BRIDGE_TIMEOUT", "120"))
 # new client per call (the old pattern) paid TCP handshake overhead on every
 # scan/price request and defeated keep-alive.
 # ---------------------------------------------------------------------------
-_bridge_client: "httpx.AsyncClient | None" = None
+_bridge_client: httpx.AsyncClient | None = None
 _bridge_client_lock: asyncio.Lock | None = None
 
 
@@ -62,7 +66,7 @@ def _get_bridge_lock() -> asyncio.Lock:
     return _bridge_client_lock
 
 
-async def _get_bridge_client() -> "httpx.AsyncClient":
+async def _get_bridge_client() -> httpx.AsyncClient:
     """Return (or create) the module-level persistent httpx client."""
     import httpx
 
@@ -78,6 +82,15 @@ async def _get_bridge_client() -> "httpx.AsyncClient":
                 ),
             )
     return _bridge_client
+
+
+async def close_bridge_client() -> None:
+    """Close the persistent Go bridge HTTP client if open."""
+    global _bridge_client
+    async with _get_bridge_lock():
+        if _bridge_client is not None and not _bridge_client.is_closed:
+            await _bridge_client.aclose()
+        _bridge_client = None
 
 
 def _repo_root() -> Path:

@@ -1,961 +1,658 @@
+from __future__ import annotations
+
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from reaper.collectors.providers.azure_collector import get_azure_collector
-from reaper.engine.core.cost import ResourceMetrics
-from reaper.web.app_async import calc, is_first_run
+from reaper.engine.core.calculator import CostCalculator
+from reaper.engine.core.cost_optimizer import ComprehensiveCostOptimizer, ResourceMetrics
+from reaper.engine.models.resources import CloudResource, SessionLocal
+from reaper.utils.error_handler import get_logger
+
+logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class _ServiceSpec:
+    """Declarative mapping from an AzureCollector list method to optimizer inputs."""
+
+    method: str
+    category: str
+    sku_keys: tuple[str, ...]
+    default_sku: str
+    metrics: ResourceMetrics
+    append_resource: bool = True
+    multiply_node_count: bool = False
+
+
+_AZURE_SERVICE_SPECS: tuple[_ServiceSpec, ...] = (
+    _ServiceSpec(
+        method="get_idle_vms",
+        category="compute",
+        sku_keys=("sku", "size"),
+        default_sku="Standard_D2s_v3",
+        metrics=ResourceMetrics(
+            cpu_utilization=5,
+            memory_utilization=20,
+            disk_utilization=50,
+            network_in_mbps=0.1,
+            network_out_mbps=0.1,
+            iops=10,
+            latency_ms=0,
+            error_rate=0,
+            uptime_percentage=95,
+            peak_cpu_utilization=10,
+            peak_memory_utilization=30,
+        ),
+        append_resource=False,
+    ),
+    _ServiceSpec(
+        method="get_storage_accounts",
+        category="storage",
+        sku_keys=("sku",),
+        default_sku="Standard_LRS",
+        metrics=ResourceMetrics(
+            cpu_utilization=0,
+            memory_utilization=0,
+            disk_utilization=50,
+            network_in_mbps=1.0,
+            network_out_mbps=1.0,
+            iops=100,
+            latency_ms=10,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=0,
+            peak_memory_utilization=0,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_aks_clusters",
+        category="container",
+        sku_keys=("sku",),
+        default_sku="Free",
+        metrics=ResourceMetrics(
+            cpu_utilization=40,
+            memory_utilization=50,
+            disk_utilization=60,
+            network_in_mbps=5.0,
+            network_out_mbps=5.0,
+            iops=500,
+            latency_ms=5,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=70,
+            peak_memory_utilization=80,
+        ),
+        multiply_node_count=True,
+    ),
+    _ServiceSpec(
+        method="get_container_instances",
+        category="container",
+        sku_keys=(),
+        default_sku="Standard",
+        metrics=ResourceMetrics(
+            cpu_utilization=30,
+            memory_utilization=40,
+            disk_utilization=20,
+            network_in_mbps=0.5,
+            network_out_mbps=0.5,
+            iops=50,
+            latency_ms=10,
+            error_rate=0,
+            uptime_percentage=95,
+            peak_cpu_utilization=50,
+            peak_memory_utilization=60,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_function_apps",
+        category="compute",
+        sku_keys=(),
+        default_sku="Consumption",
+        metrics=ResourceMetrics(
+            cpu_utilization=25,
+            memory_utilization=35,
+            disk_utilization=15,
+            network_in_mbps=0.2,
+            network_out_mbps=0.2,
+            iops=20,
+            latency_ms=50,
+            error_rate=0,
+            uptime_percentage=99,
+            peak_cpu_utilization=45,
+            peak_memory_utilization=55,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_key_vaults",
+        category="database",
+        sku_keys=(),
+        default_sku="Standard",
+        metrics=ResourceMetrics(
+            cpu_utilization=10,
+            memory_utilization=20,
+            disk_utilization=10,
+            network_in_mbps=0.1,
+            network_out_mbps=0.1,
+            iops=10,
+            latency_ms=5,
+            error_rate=0,
+            uptime_percentage=99.99,
+            peak_cpu_utilization=20,
+            peak_memory_utilization=30,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_redis_caches",
+        category="database",
+        sku_keys=("sku_name",),
+        default_sku="Basic",
+        metrics=ResourceMetrics(
+            cpu_utilization=45,
+            memory_utilization=65,
+            disk_utilization=30,
+            network_in_mbps=2.0,
+            network_out_mbps=2.0,
+            iops=1000,
+            latency_ms=1,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=75,
+            peak_memory_utilization=85,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_cosmos_db_accounts",
+        category="database",
+        sku_keys=(),
+        default_sku="Standard",
+        metrics=ResourceMetrics(
+            cpu_utilization=35,
+            memory_utilization=45,
+            disk_utilization=40,
+            network_in_mbps=1.5,
+            network_out_mbps=1.5,
+            iops=500,
+            latency_ms=5,
+            error_rate=0,
+            uptime_percentage=99.99,
+            peak_cpu_utilization=60,
+            peak_memory_utilization=70,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_data_factories",
+        category="compute",
+        sku_keys=(),
+        default_sku="Standard",
+        metrics=ResourceMetrics(
+            cpu_utilization=20,
+            memory_utilization=30,
+            disk_utilization=25,
+            network_in_mbps=1.0,
+            network_out_mbps=1.0,
+            iops=100,
+            latency_ms=20,
+            error_rate=0,
+            uptime_percentage=95,
+            peak_cpu_utilization=40,
+            peak_memory_utilization=50,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_logic_apps",
+        category="compute",
+        sku_keys=("sku",),
+        default_sku="Consumption",
+        metrics=ResourceMetrics(
+            cpu_utilization=15,
+            memory_utilization=25,
+            disk_utilization=10,
+            network_in_mbps=0.1,
+            network_out_mbps=0.1,
+            iops=10,
+            latency_ms=100,
+            error_rate=0,
+            uptime_percentage=99,
+            peak_cpu_utilization=30,
+            peak_memory_utilization=40,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_event_hubs",
+        category="network",
+        sku_keys=("sku_name",),
+        default_sku="Basic",
+        metrics=ResourceMetrics(
+            cpu_utilization=30,
+            memory_utilization=40,
+            disk_utilization=20,
+            network_in_mbps=5.0,
+            network_out_mbps=5.0,
+            iops=1000,
+            latency_ms=2,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=50,
+            peak_memory_utilization=60,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_service_bus_namespaces",
+        category="network",
+        sku_keys=("sku_name",),
+        default_sku="Basic",
+        metrics=ResourceMetrics(
+            cpu_utilization=25,
+            memory_utilization=35,
+            disk_utilization=15,
+            network_in_mbps=2.0,
+            network_out_mbps=2.0,
+            iops=500,
+            latency_ms=5,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=45,
+            peak_memory_utilization=55,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_iot_hubs",
+        category="network",
+        sku_keys=("sku_name",),
+        default_sku="F1",
+        metrics=ResourceMetrics(
+            cpu_utilization=20,
+            memory_utilization=30,
+            disk_utilization=15,
+            network_in_mbps=1.0,
+            network_out_mbps=1.0,
+            iops=200,
+            latency_ms=10,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=40,
+            peak_memory_utilization=50,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_cognitive_services",
+        category="compute",
+        sku_keys=("sku_name",),
+        default_sku="S0",
+        metrics=ResourceMetrics(
+            cpu_utilization=35,
+            memory_utilization=45,
+            disk_utilization=20,
+            network_in_mbps=1.0,
+            network_out_mbps=1.0,
+            iops=100,
+            latency_ms=20,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=60,
+            peak_memory_utilization=70,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_application_insights",
+        category="network",
+        sku_keys=(),
+        default_sku="Standard",
+        metrics=ResourceMetrics(
+            cpu_utilization=15,
+            memory_utilization=25,
+            disk_utilization=30,
+            network_in_mbps=0.5,
+            network_out_mbps=0.5,
+            iops=50,
+            latency_ms=10,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=30,
+            peak_memory_utilization=40,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_cdn_profiles",
+        category="network",
+        sku_keys=("sku_name",),
+        default_sku="Standard_Microsoft",
+        metrics=ResourceMetrics(
+            cpu_utilization=20,
+            memory_utilization=30,
+            disk_utilization=10,
+            network_in_mbps=10.0,
+            network_out_mbps=10.0,
+            iops=100,
+            latency_ms=5,
+            error_rate=0,
+            uptime_percentage=99.99,
+            peak_cpu_utilization=40,
+            peak_memory_utilization=50,
+        ),
+    ),
+    _ServiceSpec(
+        method="get_api_management_instances",
+        category="network",
+        sku_keys=("sku_name",),
+        default_sku="Developer",
+        metrics=ResourceMetrics(
+            cpu_utilization=35,
+            memory_utilization=45,
+            disk_utilization=30,
+            network_in_mbps=3.0,
+            network_out_mbps=3.0,
+            iops=200,
+            latency_ms=10,
+            error_rate=0,
+            uptime_percentage=99.9,
+            peak_cpu_utilization=60,
+            peak_memory_utilization=70,
+        ),
+    ),
+)
+
+_TYPE_TO_CATEGORY: dict[str, str] = {
+    "virtual_machines": "compute",
+    "compute": "compute",
+    "ec2": "compute",
+    "disks": "storage",
+    "snapshots": "storage",
+    "storage": "storage",
+    "s3": "storage",
+    "ebs": "storage",
+    "databases": "database",
+    "database": "database",
+    "sql": "database",
+    "rds": "database",
+    "aks": "container",
+    "kubernetes": "container",
+    "container": "container",
+    "network": "network",
+    "public_ips": "network",
+    "load_balancers": "network",
+}
 
 
 class CostOptimizationService:
-    def __init__(self):
-        pass
+    """Orchestrates comprehensive cost optimization analysis across live and snapshot inventories."""
 
-    async def analyze_cost_optimization(self, request: Request):
-        """Comprehensive cost optimization analysis for all cloud resources"""
+    def __init__(
+        self,
+        optimizer: ComprehensiveCostOptimizer | None = None,
+        calculator: CostCalculator | None = None,
+    ):
+        self.optimizer = optimizer or ComprehensiveCostOptimizer()
+        self.calculator = calculator or CostCalculator()
+
+    def _resolve_sku(self, item: dict[str, Any], keys: tuple[str, ...], default: str) -> str:
+        for key in keys:
+            val = item.get(key)
+            if val:
+                return str(val)
+        return default
+
+    def _analyze_azure_live(self, provider: str) -> list[dict[str, Any]]:
+        """Run live Azure collector discovery and populate self.optimizer.recommendations."""
+        collector = get_azure_collector()
+        resources: list[dict[str, Any]] = []
+
+        # 1. VMs with per-VM telemetry
         try:
-            data = (await request.json() if await request.body() else {}) or {}
-            provider = data.get("provider", "azure").lower()
+            vms = collector.get_vm_inventory()
 
-            if is_first_run():
-                return jsonify(
-                    {"status": "unconfigured", "message": "Please configure cloud credentials first"}
+            def _analyze_vm(vm: dict[str, Any]):
+                vm_id = vm.get("id") or ""
+                if not vm_id and vm.get("name"):
+                    vm_id = (
+                        f"/subscriptions/{collector.subscription_id}/resourceGroups/"
+                        f"{vm.get('rg', 'unknown')}/providers/Microsoft.Compute/virtualMachines/{vm['name']}"
+                    )
+                vm_metrics = collector.get_vm_metrics(vm_id)
+                metrics = ResourceMetrics(
+                    cpu_utilization=vm_metrics.get("cpu_percent", {}).get("average", 50),
+                    memory_utilization=vm_metrics.get("memory_percent", {}).get("average", 50),
+                    disk_utilization=vm_metrics.get("disk_percent", {}).get("average", 50),
+                    network_in_mbps=vm_metrics.get("network_in_mbps", 0),
+                    network_out_mbps=vm_metrics.get("network_out_mbps", 0),
+                    iops=vm_metrics.get("iops", 0),
+                    latency_ms=vm_metrics.get("latency_ms", 0),
+                    error_rate=vm_metrics.get("error_rate", 0),
+                    uptime_percentage=vm_metrics.get("uptime_percentage", 99),
+                    peak_cpu_utilization=vm_metrics.get("cpu_percent", {}).get("max", 70),
+                    peak_memory_utilization=vm_metrics.get("memory_percent", {}).get("max", 70),
                 )
+                current_sku = vm.get("size") or vm.get("sku") or "Standard_D2s_v3"
+                current_cost = self.calculator.calculate_monthly_cost(provider, "compute", current_sku)
+                resource_data = {
+                    "id": vm_id,
+                    "name": vm.get("name", ""),
+                    "type": "compute",
+                    "provider": provider,
+                    "sku": current_sku,
+                    "region": vm.get("location", ""),
+                    "tags": vm.get("tags", {}),
+                }
+                recs = self.optimizer.analyze_resource(resource_data, metrics, current_cost)
+                return recs, {
+                    "id": vm_id,
+                    "name": vm.get("name", ""),
+                    "type": "compute",
+                    "current_cost": current_cost,
+                    "metrics": vm_metrics,
+                }
 
-            # Initialize collector based on provider
-            if provider == "azure":
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for recs, resource in pool.map(_analyze_vm, vms):
+                    self.optimizer.recommendations.extend(recs)
+                    resources.append(resource)
+        except Exception as exc:
+            logger.warning("Error analyzing VMs: %s", exc)
 
-                def _get_collector():
-                    return get_azure_collector()
-
-                collector = await asyncio.to_thread(_get_collector)
-            else:
-                return jsonify(
+        # 2. Orphaned disks
+        try:
+            orphaned_disks = collector.get_orphaned_disks()
+            disk_metrics = ResourceMetrics(
+                cpu_utilization=0,
+                memory_utilization=0,
+                disk_utilization=0,
+                network_in_mbps=0,
+                network_out_mbps=0,
+                iops=0,
+                latency_ms=0,
+                error_rate=0,
+                uptime_percentage=100,
+                peak_cpu_utilization=0,
+                peak_memory_utilization=0,
+            )
+            for disk in orphaned_disks.get("disks", []):
+                current_sku = disk.get("tier", "premium_ssd")
+                current_cost = self.calculator.calculate_monthly_cost(provider, "storage", current_sku)
+                resource_data = {
+                    "id": disk.get("id", ""),
+                    "name": disk.get("name", ""),
+                    "type": "storage",
+                    "provider": provider,
+                    "sku": current_sku,
+                    "region": disk.get("location", ""),
+                    "tags": disk.get("tags", {}),
+                }
+                self.optimizer.recommendations.extend(
+                    self.optimizer.analyze_resource(resource_data, disk_metrics, current_cost)
+                )
+                resources.append(
                     {
-                        "status": "error",
-                        "message": f"Provider {provider} not yet supported in comprehensive analysis",
-                    },
-                    status_code=400,
-                )
-
-            cost_optimizer.recommendations.clear()
-
-            # Get resource inventory
-            resources = []
-
-            # Get compute resources (VMs)
-            try:
-                vms = collector.get_vm_inventory()
-
-                def _analyze_vm(vm):
-                    vm_id = vm.get("id") or ""
-                    if not vm_id and vm.get("name"):
-                        vm_id = (
-                            f"/subscriptions/{collector.subscription_id}/resourceGroups/"
-                            f"{vm.get('rg', 'unknown')}/providers/Microsoft.Compute/virtualMachines/{vm['name']}"
-                        )
-                    vm_metrics = collector.get_vm_metrics(vm_id)
-                    metrics = ResourceMetrics(
-                        cpu_utilization=vm_metrics.get("cpu_percent", {}).get("average", 50),
-                        memory_utilization=vm_metrics.get("memory_percent", {}).get("average", 50),
-                        disk_utilization=vm_metrics.get("disk_percent", {}).get("average", 50),
-                        network_in_mbps=vm_metrics.get("network_in_mbps", 0),
-                        network_out_mbps=vm_metrics.get("network_out_mbps", 0),
-                        iops=vm_metrics.get("iops", 0),
-                        latency_ms=vm_metrics.get("latency_ms", 0),
-                        error_rate=vm_metrics.get("error_rate", 0),
-                        uptime_percentage=vm_metrics.get("uptime_percentage", 99),
-                        peak_cpu_utilization=vm_metrics.get("cpu_percent", {}).get("max", 70),
-                        peak_memory_utilization=vm_metrics.get("memory_percent", {}).get("max", 70),
-                    )
-                    current_sku = vm.get("size") or vm.get("sku") or "Standard_D2s_v3"
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-                    resource_data = {
-                        "id": vm_id,
-                        "name": vm.get("name", ""),
-                        "type": "compute",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": vm.get("location", ""),
-                        "tags": vm.get("tags", {}),
-                    }
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    return recommendations, {
-                        "id": vm_id,
-                        "name": vm.get("name", ""),
-                        "type": "compute",
-                        "current_cost": current_cost,
-                        "metrics": vm_metrics,
-                    }
-
-                from concurrent.futures import ThreadPoolExecutor
-
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    for recs, resource in pool.map(_analyze_vm, vms):
-                        cost_optimizer.recommendations.extend(recs)
-                        resources.append(resource)
-            except Exception as e:
-                print(f"[!] Error analyzing VMs: {e}")
-
-            # Get storage resources (disks)
-            try:
-                orphaned_disks = collector.get_orphaned_disks()
-                for disk in orphaned_disks.get("disks", []):
-                    metrics = ResourceMetrics(
-                        cpu_utilization=0,
-                        memory_utilization=0,
-                        disk_utilization=0,  # Orphaned means not attached
-                        network_in_mbps=0,
-                        network_out_mbps=0,
-                        iops=0,
-                        latency_ms=0,
-                        error_rate=0,
-                        uptime_percentage=100,
-                        peak_cpu_utilization=0,
-                        peak_memory_utilization=0,
-                    )
-
-                    current_sku = disk.get("tier", "premium_ssd")
-                    current_cost = calc.calculate_monthly_cost(provider, "storage", current_sku)
-
-                    resource_data = {
                         "id": disk.get("id", ""),
                         "name": disk.get("name", ""),
                         "type": "storage",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": disk.get("location", ""),
-                        "tags": disk.get("tags", {}),
+                        "current_cost": current_cost,
+                        "metrics": {},
                     }
+                )
+        except Exception as exc:
+            logger.warning("Error analyzing storage: %s", exc)
 
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-
-                    resources.append(
-                        {
-                            "id": disk.get("id", ""),
-                            "name": disk.get("name", ""),
-                            "type": "storage",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing storage: {e}")
-
-            # Get idle resources
+        # 3. Remaining Azure service specs
+        for spec in _AZURE_SERVICE_SPECS:
             try:
-                idle_vms = collector.get_idle_vms(cpu_threshold=5.0)
-                for vm in idle_vms:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=vm.get("average_cpu", 5),
-                        memory_utilization=20,  # Assume low memory utilization for idle VMs
-                        disk_utilization=50,
-                        network_in_mbps=0.1,
-                        network_out_mbps=0.1,
-                        iops=10,
-                        latency_ms=0,
-                        error_rate=0,
-                        uptime_percentage=95,
-                        peak_cpu_utilization=10,
-                        peak_memory_utilization=30,
+                getter = getattr(collector, spec.method)
+                items = getter(cpu_threshold=5.0) if spec.method == "get_idle_vms" else getter()
+                for item in items or []:
+                    current_sku = self._resolve_sku(item, spec.sku_keys, spec.default_sku)
+                    current_cost = self.calculator.calculate_monthly_cost(
+                        provider, spec.category, current_sku
                     )
-
-                    current_sku = vm.get("sku", "Standard_D2s_v3")
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-
+                    if spec.multiply_node_count:
+                        current_cost *= item.get("node_count", 1)
                     resource_data = {
-                        "id": vm.get("id", ""),
-                        "name": vm.get("name", ""),
-                        "type": "compute",
+                        "id": item.get("id", ""),
+                        "name": item.get("name", ""),
+                        "type": spec.category,
                         "provider": provider,
                         "sku": current_sku,
-                        "region": vm.get("location", ""),
-                        "tags": vm.get("tags", {}),
+                        "region": item.get("location", ""),
+                        "tags": item.get("tags", {}),
                     }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
+                    self.optimizer.recommendations.extend(
+                        self.optimizer.analyze_resource(resource_data, spec.metrics, current_cost)
                     )
-                    cost_optimizer.recommendations.extend(recommendations)
-            except Exception as e:
-                print(f"[!] Error analyzing idle resources: {e}")
-
-            # ========== NEW RESOURCE TYPES ANALYSIS ==========
-
-            # Storage Accounts
-            try:
-                storage_accounts = collector.get_storage_accounts()
-                for account in storage_accounts:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=0,
-                        memory_utilization=0,
-                        disk_utilization=50,  # Assume moderate usage
-                        network_in_mbps=1.0,
-                        network_out_mbps=1.0,
-                        iops=100,
-                        latency_ms=10,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=0,
-                        peak_memory_utilization=0,
-                    )
-
-                    current_sku = account.get("sku", "Standard_LRS")
-                    current_cost = calc.calculate_monthly_cost(provider, "storage", current_sku)
-
-                    resource_data = {
-                        "id": account.get("id", ""),
-                        "name": account.get("name", ""),
-                        "type": "storage",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": account.get("location", ""),
-                        "tags": account.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": account.get("id", ""),
-                            "name": account.get("name", ""),
-                            "type": "storage",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing storage accounts: {e}")
-
-            # AKS Clusters
-            try:
-                aks_clusters = collector.get_aks_clusters()
-                for cluster in aks_clusters:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=40,  # Assume moderate cluster utilization
-                        memory_utilization=50,
-                        disk_utilization=60,
-                        network_in_mbps=5.0,
-                        network_out_mbps=5.0,
-                        iops=500,
-                        latency_ms=5,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=70,
-                        peak_memory_utilization=80,
-                    )
-
-                    current_sku = cluster.get("sku", "Free")
-                    node_count = cluster.get("node_count", 1)
-                    current_cost = (
-                        calc.calculate_monthly_cost(provider, "container", current_sku) * node_count
-                    )
-
-                    resource_data = {
-                        "id": cluster.get("id", ""),
-                        "name": cluster.get("name", ""),
-                        "type": "container",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": cluster.get("location", ""),
-                        "tags": cluster.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": cluster.get("id", ""),
-                            "name": cluster.get("name", ""),
-                            "type": "container",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing AKS clusters: {e}")
-
-            # Container Instances
-            try:
-                container_instances = collector.get_container_instances()
-                for instance in container_instances:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=30,
-                        memory_utilization=40,
-                        disk_utilization=20,
-                        network_in_mbps=0.5,
-                        network_out_mbps=0.5,
-                        iops=50,
-                        latency_ms=10,
-                        error_rate=0,
-                        uptime_percentage=95,
-                        peak_cpu_utilization=50,
-                        peak_memory_utilization=60,
-                    )
-
-                    current_sku = "Standard"
-                    current_cost = calc.calculate_monthly_cost(provider, "container", current_sku)
-
-                    resource_data = {
-                        "id": instance.get("id", ""),
-                        "name": instance.get("name", ""),
-                        "type": "container",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": instance.get("location", ""),
-                        "tags": instance.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": instance.get("id", ""),
-                            "name": instance.get("name", ""),
-                            "type": "container",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing container instances: {e}")
-
-            # Function Apps
-            try:
-                function_apps = collector.get_function_apps()
-                for app in function_apps:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=20,  # Serverless - typically lower utilization
-                        memory_utilization=30,
-                        disk_utilization=10,
-                        network_in_mbps=0.2,
-                        network_out_mbps=0.2,
-                        iops=20,
-                        latency_ms=50,  # Cold starts
-                        error_rate=0,
-                        uptime_percentage=99,  # Serverless availability
-                        peak_cpu_utilization=40,
-                        peak_memory_utilization=50,
-                    )
-
-                    current_sku = "Consumption"
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-
-                    resource_data = {
-                        "id": app.get("id", ""),
-                        "name": app.get("name", ""),
-                        "type": "compute",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": app.get("location", ""),
-                        "tags": app.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": app.get("id", ""),
-                            "name": app.get("name", ""),
-                            "type": "compute",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing function apps: {e}")
-
-            # Key Vaults
-            try:
-                key_vaults = collector.get_key_vaults()
-                for vault in key_vaults:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=5,  # Low utilization for vault operations
-                        memory_utilization=10,
-                        disk_utilization=5,
-                        network_in_mbps=0.1,
-                        network_out_mbps=0.1,
-                        iops=10,
-                        latency_ms=20,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=10,
-                        peak_memory_utilization=15,
-                    )
-
-                    current_sku = "Standard"
-                    current_cost = calc.calculate_monthly_cost(provider, "database", current_sku)
-
-                    resource_data = {
-                        "id": vault.get("id", ""),
-                        "name": vault.get("name", ""),
-                        "type": "database",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": vault.get("location", ""),
-                        "tags": vault.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": vault.get("id", ""),
-                            "name": vault.get("name", ""),
-                            "type": "database",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing key vaults: {e}")
-
-            # Redis Caches
-            try:
-                redis_caches = collector.get_redis_caches()
-                for cache in redis_caches:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=45,  # Caching typically has moderate utilization
-                        memory_utilization=60,  # Memory-intensive
-                        disk_utilization=20,
-                        network_in_mbps=2.0,
-                        network_out_mbps=2.0,
-                        iops=200,
-                        latency_ms=1,  # Low latency for cache
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=70,
-                        peak_memory_utilization=85,
-                    )
-
-                    current_sku = cache.get("sku_name", "Basic")
-                    current_cost = calc.calculate_monthly_cost(provider, "database", current_sku)
-
-                    resource_data = {
-                        "id": cache.get("id", ""),
-                        "name": cache.get("name", ""),
-                        "type": "database",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": cache.get("location", ""),
-                        "tags": cache.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": cache.get("id", ""),
-                            "name": cache.get("name", ""),
-                            "type": "database",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing Redis caches: {e}")
-
-            # Cosmos DB Accounts
-            try:
-                cosmos_accounts = collector.get_cosmos_db_accounts()
-                for account in cosmos_accounts:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=50,
-                        memory_utilization=55,
-                        disk_utilization=70,
-                        network_in_mbps=3.0,
-                        network_out_mbps=3.0,
-                        iops=1000,
-                        latency_ms=10,
-                        error_rate=0,
-                        uptime_percentage=99.99,
-                        peak_cpu_utilization=80,
-                        peak_memory_utilization=90,
-                    )
-
-                    current_sku = "Standard"
-                    current_cost = calc.calculate_monthly_cost(provider, "database", current_sku)
-
-                    resource_data = {
-                        "id": account.get("id", ""),
-                        "name": account.get("name", ""),
-                        "type": "database",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": account.get("location", ""),
-                        "tags": account.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": account.get("id", ""),
-                            "name": account.get("name", ""),
-                            "type": "database",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing Cosmos DB accounts: {e}")
-
-            # Data Factories
-            try:
-                data_factories = collector.get_data_factories()
-                for factory in data_factories:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=30,
-                        memory_utilization=40,
-                        disk_utilization=30,
-                        network_in_mbps=1.5,
-                        network_out_mbps=1.5,
-                        iops=100,
-                        latency_ms=100,  # Batch processing
-                        error_rate=0,
-                        uptime_percentage=99,
-                        peak_cpu_utilization=60,
-                        peak_memory_utilization=70,
-                    )
-
-                    current_sku = "Standard"
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-
-                    resource_data = {
-                        "id": factory.get("id", ""),
-                        "name": factory.get("name", ""),
-                        "type": "compute",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": factory.get("location", ""),
-                        "tags": factory.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": factory.get("id", ""),
-                            "name": factory.get("name", ""),
-                            "type": "compute",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing data factories: {e}")
-
-            # Logic Apps
-            try:
-                logic_apps = collector.get_logic_apps()
-                for app in logic_apps:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=15,  # Serverless workflow
-                        memory_utilization=20,
-                        disk_utilization=10,
-                        network_in_mbps=0.3,
-                        network_out_mbps=0.3,
-                        iops=30,
-                        latency_ms=200,  # Workflow processing
-                        error_rate=0,
-                        uptime_percentage=99,
-                        peak_cpu_utilization=30,
-                        peak_memory_utilization=40,
-                    )
-
-                    current_sku = app.get("sku", "Consumption")
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-
-                    resource_data = {
-                        "id": app.get("id", ""),
-                        "name": app.get("name", ""),
-                        "type": "compute",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": app.get("location", ""),
-                        "tags": app.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": app.get("id", ""),
-                            "name": app.get("name", ""),
-                            "type": "compute",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing logic apps: {e}")
-
-            # Event Hubs
-            try:
-                event_hubs = collector.get_event_hubs()
-                for hub in event_hubs:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=35,
-                        memory_utilization=45,
-                        disk_utilization=40,
-                        network_in_mbps=2.5,
-                        network_out_mbps=2.5,
-                        iops=300,
-                        latency_ms=20,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=65,
-                        peak_memory_utilization=75,
-                    )
-
-                    current_sku = hub.get("sku_name", "Basic")
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": hub.get("id", ""),
-                        "name": hub.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": hub.get("location", ""),
-                        "tags": hub.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": hub.get("id", ""),
-                            "name": hub.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing event hubs: {e}")
-
-            # Service Bus Namespaces
-            try:
-                service_bus = collector.get_service_bus_namespaces()
-                for namespace in service_bus:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=25,
-                        memory_utilization=35,
-                        disk_utilization=30,
-                        network_in_mbps=1.0,
-                        network_out_mbps=1.0,
-                        iops=150,
-                        latency_ms=15,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=50,
-                        peak_memory_utilization=60,
-                    )
-
-                    current_sku = namespace.get("sku_name", "Basic")
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": namespace.get("id", ""),
-                        "name": namespace.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": namespace.get("location", ""),
-                        "tags": namespace.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": namespace.get("id", ""),
-                            "name": namespace.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing service bus namespaces: {e}")
-
-            # IoT Hubs
-            try:
-                iot_hubs = collector.get_iot_hubs()
-                for hub in iot_hubs:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=30,
-                        memory_utilization=40,
-                        disk_utilization=35,
-                        network_in_mbps=1.2,
-                        network_out_mbps=1.2,
-                        iops=200,
-                        latency_ms=25,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=55,
-                        peak_memory_utilization=65,
-                    )
-
-                    current_sku = hub.get("sku_name", "F1")
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": hub.get("id", ""),
-                        "name": hub.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": hub.get("location", ""),
-                        "tags": hub.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": hub.get("id", ""),
-                            "name": hub.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing IoT hubs: {e}")
-
-            # Cognitive Services
-            try:
-                cognitive_services = collector.get_cognitive_services()
-                for service in cognitive_services:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=40,
-                        memory_utilization=50,
-                        disk_utilization=25,
-                        network_in_mbps=2.0,
-                        network_out_mbps=2.0,
-                        iops=250,
-                        latency_ms=50,  # AI processing latency
-                        error_rate=0,
-                        uptime_percentage=99.5,
-                        peak_cpu_utilization=70,
-                        peak_memory_utilization=80,
-                    )
-
-                    current_sku = service.get("sku_name", "S0")
-                    current_cost = calc.calculate_monthly_cost(provider, "compute", current_sku)
-
-                    resource_data = {
-                        "id": service.get("id", ""),
-                        "name": service.get("name", ""),
-                        "type": "compute",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": service.get("location", ""),
-                        "tags": service.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": service.get("id", ""),
-                            "name": service.get("name", ""),
-                            "type": "compute",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing cognitive services: {e}")
-
-            # Application Insights
-            try:
-                app_insights = collector.get_application_insights()
-                for insights in app_insights:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=10,  # Monitoring service
-                        memory_utilization=15,
-                        disk_utilization=20,
-                        network_in_mbps=0.5,
-                        network_out_mbps=0.5,
-                        iops=50,
-                        latency_ms=30,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=20,
-                        peak_memory_utilization=25,
-                    )
-
-                    current_sku = "Standard"
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": insights.get("id", ""),
-                        "name": insights.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": insights.get("location", ""),
-                        "tags": insights.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": insights.get("id", ""),
-                            "name": insights.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing application insights: {e}")
-
-            # CDN Profiles
-            try:
-                cdn_profiles = collector.get_cdn_profiles()
-                for profile in cdn_profiles:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=20,
-                        memory_utilization=25,
-                        disk_utilization=15,
-                        network_in_mbps=5.0,  # High bandwidth for CDN
-                        network_out_mbps=5.0,
-                        iops=100,
-                        latency_ms=5,  # Low latency for CDN
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=40,
-                        peak_memory_utilization=50,
-                    )
-
-                    current_sku = profile.get("sku_name", "Standard_Microsoft")
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": profile.get("id", ""),
-                        "name": profile.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": profile.get("location", ""),
-                        "tags": profile.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": profile.get("id", ""),
-                            "name": profile.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing CDN profiles: {e}")
-
-            # API Management Instances
-            try:
-                apim_instances = collector.get_api_management_instances()
-                for instance in apim_instances:
-                    metrics = ResourceMetrics(
-                        cpu_utilization=35,
-                        memory_utilization=45,
-                        disk_utilization=30,
-                        network_in_mbps=3.0,
-                        network_out_mbps=3.0,
-                        iops=200,
-                        latency_ms=10,
-                        error_rate=0,
-                        uptime_percentage=99.9,
-                        peak_cpu_utilization=60,
-                        peak_memory_utilization=70,
-                    )
-
-                    current_sku = instance.get("sku_name", "Developer")
-                    current_cost = calc.calculate_monthly_cost(provider, "network", current_sku)
-
-                    resource_data = {
-                        "id": instance.get("id", ""),
-                        "name": instance.get("name", ""),
-                        "type": "network",
-                        "provider": provider,
-                        "sku": current_sku,
-                        "region": instance.get("location", ""),
-                        "tags": instance.get("tags", {}),
-                    }
-
-                    recommendations = cost_optimizer.analyze_resource(
-                        resource_data, metrics, current_cost
-                    )
-                    cost_optimizer.recommendations.extend(recommendations)
-                    resources.append(
-                        {
-                            "id": instance.get("id", ""),
-                            "name": instance.get("name", ""),
-                            "type": "network",
-                            "current_cost": current_cost,
-                            "metrics": {},
-                        }
-                    )
-            except Exception as e:
-                print(f"[!] Error analyzing API management instances: {e}")
-
-            # Prioritize and generate summary
-            prioritized_recommendations = cost_optimizer.prioritize_recommendations()
-            summary = cost_optimizer.generate_summary_report()
-
-            return jsonify(
+                    if spec.append_resource:
+                        resources.append(
+                            {
+                                "id": item.get("id", ""),
+                                "name": item.get("name", ""),
+                                "type": spec.category,
+                                "current_cost": current_cost,
+                                "metrics": {},
+                            }
+                        )
+            except Exception as exc:
+                logger.warning("Error analyzing %s: %s", spec.method, exc)
+
+        return resources
+
+    def _analyze_snapshot(self, provider: str | None) -> list[dict[str, Any]]:
+        """Analyze resources persisted in the local SQLite/PostgreSQL snapshot."""
+        db = SessionLocal()
+        try:
+            query = db.query(CloudResource)
+            if provider and provider != "all":
+                query = query.filter(CloudResource.provider == provider)
+            rows = query.all()
+        finally:
+            db.close()
+
+        resources: list[dict[str, Any]] = []
+        for row in rows:
+            attrs = row.cost_attributes or {}
+            category = _TYPE_TO_CATEGORY.get(
+                (row.resource_type or "").lower(),
+                _TYPE_TO_CATEGORY.get(str(attrs.get("category", "")).lower(), "compute"),
+            )
+            status = str(attrs.get("status", "")).lower()
+            avg_cpu = float(attrs.get("cpu_utilization", attrs.get("usage", 5.0 if status == "idle" else 45.0)))
+            avg_mem = float(attrs.get("memory_utilization", 20.0 if status == "idle" else 50.0))
+            disk_util = 0.0 if status in {"orphaned", "unassociated", "empty"} else float(
+                attrs.get("disk_utilization", 40.0)
+            )
+            metrics = ResourceMetrics(
+                cpu_utilization=avg_cpu,
+                memory_utilization=avg_mem,
+                disk_utilization=disk_util,
+                network_in_mbps=float(attrs.get("network_in_mbps", 0.5)),
+                network_out_mbps=float(attrs.get("network_out_mbps", 0.5)),
+                iops=float(attrs.get("iops", 0.0 if disk_util == 0 else 100.0)),
+                latency_ms=float(attrs.get("latency_ms", 5.0)),
+                error_rate=float(attrs.get("error_rate", 0.0)),
+                uptime_percentage=float(attrs.get("uptime_percentage", 99.0)),
+                peak_cpu_utilization=float(attrs.get("peak_cpu_utilization", max(avg_cpu * 1.4, avg_cpu))),
+                peak_memory_utilization=float(attrs.get("peak_memory_utilization", max(avg_mem * 1.3, avg_mem))),
+            )
+            current_sku = str(attrs.get("sku") or attrs.get("size") or "Standard_D2s_v3")
+            prov = (row.provider or provider or "azure").lower()
+            current_cost = float(
+                attrs.get("estimated_cost")
+                or self.calculator.calculate_monthly_cost(prov, category, current_sku)
+            )
+            resource_data = {
+                "id": row.id,
+                "name": str(attrs.get("name") or row.id),
+                "type": category,
+                "provider": prov,
+                "sku": current_sku,
+                "region": row.region,
+                "tags": attrs.get("tags", {}),
+            }
+            self.optimizer.recommendations.extend(
+                self.optimizer.analyze_resource(resource_data, metrics, current_cost)
+            )
+            resources.append(
                 {
+                    "id": row.id,
+                    "name": resource_data["name"],
+                    "type": category,
+                    "provider": prov,
+                    "current_cost": current_cost,
+                    "metrics": {"cpu_utilization": avg_cpu, "memory_utilization": avg_mem},
+                }
+            )
+        return resources
+
+    async def analyze_cost_optimization(self, request: Request):
+        """Comprehensive cost optimization analysis across live Azure or multi-cloud DB snapshots."""
+        from reaper.web.app_async import is_first_run
+
+        try:
+            body = await request.body()
+            data = (await request.json() if body else {}) or {}
+            provider = str(data.get("provider", "azure")).lower()
+            source = str(data.get("source", "auto")).lower()
+
+            self.optimizer.recommendations.clear()
+            analysis_source = "snapshot"
+
+            if source == "live" and provider != "azure":
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "status": "error",
+                        "message": f"Live analysis is only supported for Azure; use source='snapshot' for {provider}.",
+                    },
+                )
+
+            if source != "snapshot" and provider == "azure" and not is_first_run():
+                resources = await asyncio.to_thread(self._analyze_azure_live, provider)
+                analysis_source = "live"
+            else:
+                resources = await asyncio.to_thread(self._analyze_snapshot, provider)
+                if not resources and is_first_run() and provider == "azure":
+                    return JSONResponse(
+                        status_code=200,
+                        content={
+                            "status": "unconfigured",
+                            "message": "Please configure cloud credentials or run a scan first.",
+                        },
+                    )
+
+            prioritized_recommendations = self.optimizer.prioritize_recommendations()
+            summary = self.optimizer.generate_summary_report()
+
+            return JSONResponse(
+                status_code=200,
+                content={
                     "status": "success",
+                    "source": analysis_source,
                     "summary": summary,
                     "recommendations": [rec.to_dict() for rec in prioritized_recommendations],
                     "analyzed_resources": len(resources),
-                }
+                },
             )
-
-        except Exception as e:
-            print(f"[!] Error in cost optimization analysis: {e}")
-            return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
-
+        except Exception as exc:
+            logger.exception("Error in cost optimization analysis")
+            return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})

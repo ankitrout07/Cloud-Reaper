@@ -7,11 +7,11 @@
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20Concurrency-003B57?logo=sqlite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Microservices-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Tests](https://img.shields.io/badge/Tests-130%20Passing-success)
+![Tests](https://img.shields.io/badge/Tests-119%20Python%20%2B%208%20Go-success)
 
 A high-performance **Hybrid FinOps Intelligence Engine** designed to bridge the gap between cloud financial management and automated engineering action.
 
-Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performance Core) to achieve massive scanning speeds across large-scale multi-cloud environments. It features an **Asynchronous SQLite Snapshot Engine** with Write-Ahead Logging (WAL) concurrency, a **Unified Go Engine** collapsing 7 microservices into a single resident process, parallel retail price scraping with HTTP 429 retry-after backoff, real-time cost reduction recommendations, regional price arbitrage, Q-learning right-sizing, ARIMA budget forecasting, cryptographically signed audit trails, and a **Cost-Bounded Performance Copilot** powered by Google Gemini 2.5 Flash.
+Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performance Core) to achieve massive scanning speeds across large-scale multi-cloud environments. It features an **Asynchronous SQLite Snapshot Engine** with Write-Ahead Logging (WAL) concurrency, a **Unified Go Engine** collapsing 7 microservices into a single resident process, shared `AzureCollector` client caching across web handlers, parallel retail price scraping with HTTP 429 retry-after backoff, real-time cost reduction recommendations, regional price arbitrage, Q-learning right-sizing, ARIMA budget forecasting, an encrypted credential vault, and a **Cost-Bounded Performance Copilot** powered by Google Gemini 2.5 Flash.
 
 ---
 
@@ -27,7 +27,7 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 - [Intelligence & ML Models](#-intelligence--ml-models)
 - [Cost-Bounded Performance Copilot](#-cost-bounded-performance-copilot)
 - [RAG Documentation Search](#-rag-documentation-search)
-- [Cryptographic Audit Trails](#-cryptographic-audit-trails)
+- [Audit Logging](#-audit-logging)
 - [Vault & Secret Management](#-vault--secret-management)
 - [Multi-Cloud Provider Support](#-multi-cloud-provider-support)
 - [AI Backend Configuration](#-ai-backend-configuration)
@@ -79,7 +79,8 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 | **🧠 Cost-Bounded Copilot** | Bounded Knapsack Optimizer backed by **Gemini 2.5 Flash** with 128-entry LRU cache |
 | **✨ AI Anomaly Triage** | One-click playbook generation using Gemini to automatically investigate and triage cost deviations |
 | **🎮 RL Right-Sizing Agent** | Q-learning agent (α=0.1, γ=0.9) with 81-state space (3⁴) across CPU/Mem/IOPS/Network dimensions |
-| **📊 Predictive Scaling** | ARIMA(1,1,0) 15-step forecast — triggers PRE_WARM at >85%, SCALE_DOWN at <20% predicted load |
+| **🧩 Workload Personality** | Seasonal decomposition (`WorkloadPersonality`) classifying workloads as `Stable`, `Cyclic/Periodic`, or `Erratic/Bursty` with SKU guidance |
+| **🎯 Spot Instance Advisor** | Regional Spot interruption risk (`SpotAdvisor`) + GradientBoosting eviction classifier (`SpotEvictionPredictor`) |
 | **📋 Reactive Resource Inventory** | Modern UI with instant client-side search, category tabs (Compute, Storage, Network, Database, etc.), status filters (Active, Idle, Orphaned), and CSV/JSON export |
 
 ### ⚖️ Phase 3 — Operate: Governance & Security
@@ -93,8 +94,8 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 | **📄 PDF BOM Export** | One-click Bill of Materials export from the AI Architect Estimator (WeasyPrint) |
 | **💼 Commitment Tracking** | Centralized tracking of Savings Plans and Reserved Instances across AWS and Azure |
 | **☸️ Kubernetes Agent** | Connection monitoring for container cost allocation and cluster bin-packing |
-| **🔐 Cryptographic Audit Trails** | SHA-256 chained hash ledger for tamper-proof action log verification |
-| **🔑 Encrypted Vault** | PBKDF2-HMAC-SHA256 (600K iterations) + Fernet (AES-128-CBC) encryption with auto-lock TTL |
+| **📝 Audit Logging** | Persistent `ActionLog` and `ReapAction` records for remediation, kill-switch, and protection events (`/api/activity`) |
+| **🔑 Encrypted Vault** | PBKDF2-HMAC-SHA256 (480K iterations) + Fernet (AES-128-CBC) encryption with Starlette session auto-lock TTL |
 
 ---
 
@@ -111,7 +112,7 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
                               │  ┌─────────────────────────────────────┐  │
                               │  │ ⚡ Mode A: Unified Single-Engine     │  │
                               │  │    (:7070 - All Sidecars Collapsed) │  │
-                              │  │ ⚡ Mode B: Distributed Mesh         │  │
+                              │  │ ⚡ Mode B: Distributed Mesh          │  │
                               │  │    (7 Dedicated Go Containers)      │  │
                               │  └─────────────────┬───────────────────┘  │
                               │                    │                      │
@@ -151,9 +152,9 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 1. **Background Cloud Scan**: On schedule or user trigger (`POST /api/resources/scan`), the resident Go engine concurrently scrapes cloud APIs using goroutines, lockless token-bucket rate limiting, and parallel pricing workers.
 2. **Normalized Snapshot Persistence**: Resources and price quotes are stored directly into SQLite (`data/reaper.db`) in WAL journal mode with composite indexes (`ix_resources_lookup`).
 3. **Instant Inventory Access**: Dashboard views query the local DB snapshot via `GET /api/resources/inventory`, yielding sub-millisecond responses without blocking on remote cloud API latency.
-4. **Python Intelligence Layer**: Asynchronously queries the DB snapshot to compute ARIMA anomaly detection, Q-learning right-sizing, GreenOps carbon scoring, and unit economics models.
+4. **Python Intelligence Layer**: Asynchronously queries the DB snapshot to compute ARIMA anomaly detection, Q-learning right-sizing, GreenOps carbon scoring, and unit economics models using shared per-subscription `AzureCollector` clients.
 5. **Real-Time WebSocket Streaming**: Telemetry metrics and pipeline updates stream directly to the browser via Socket.IO.
-6. **Cryptographic Audit**: Every vault access and remediation action is recorded into a **SHA-256 chained hash ledger** for mathematical tamper detection.
+6. **Audit & Activity Persistence**: Remediation and protection actions are recorded into `action_logs` and `reap_actions` tables and surfaced in the UI via `/api/activity`.
 
 ---
 
@@ -161,8 +162,10 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 
 ```text
 Cloud-Reaper/
+├── .env.example                # Environment configuration template
 ├── bin/                        # Compiled Go binaries (reaper-engine, microservices)
 ├── bootstrap.py                # Universal cross-platform one-click setup script (CLI)
+├── CHANGELOG.md                # Release and feature change history
 ├── main.py                     # CLI entry point
 ├── Makefile                    # Developer shortcuts (install, build, test, lint, fmt)
 ├── docker-compose.yml          # Root multi-service Compose cluster (App, 7 Go services, Redis)
@@ -170,26 +173,24 @@ Cloud-Reaper/
 ├── docker/
 │   ├── Dockerfile              # Multi-stage Docker build (Go builder → Python 3.12 runtime)
 │   ├── Dockerfile.go           # Dedicated Go microservices container build
+│   ├── Dockerfile.windows      # Windows Server Core container build
+│   ├── docker-compose.yml      # Alternative Docker Compose manifest
 │   └── entrypoint.sh           # Container entrypoint & graceful service supervisor
 ├── pyproject.toml              # Ruff, Mypy, Pytest configuration
 ├── requirements.txt            # Runtime dependencies (FastAPI, Socket.IO, Azure SDK, AI backends)
-├── requirements-dev.txt        # Dev/CI dependencies (Ruff, Mypy, Pytest, Bandit)
+├── requirements-dev.txt        # Dev/CI dependencies (Ruff, Mypy, Pytest, Bandit, Safety)
 ├── HOW_TO_RUN.md               # Full setup & execution guide
-├── scripts/
-│   └── reap.sh                 # Linux/macOS shell entrypoint
 ├── docs/                       # Project documentation (indexed by RAG engine)
 │   ├── README.md               # Documentation hub with navigation
 │   ├── SECURITY_IAM_POLICIES.md # Security-first architecture & IAM policies
-│   ├── enhanced_rag_guide.md  # Advanced RAG implementation guide
 │   ├── anomaly_explainer_enhancements.md # Anomaly detection documentation
-│   └── [feature guides, changelog, audit log docs]
+│   └── enhanced_rag_guide.md   # Advanced RAG implementation guide
 ├── src/
 │   ├── reaper/                 # Python Intelligence & Web Layer
-│   │   ├── cli.py              # CLI runner (scan, --pr-simulation mode)
+│   │   ├── cli.py              # CLI runner (scan, --metrics, --enhanced-pipeline, --pr-simulation)
 │   │   ├── collectors/         # Multi-cloud scrapers & price clients
 │   │   │   ├── providers/            # Cloud provider collectors
-│   │   │   │   ├── azure_collector.py    # Core Azure resource collector
-│   │   │   │   └── aws_collector.py      # AWS EC2/S3 resource collector
+│   │   │   │   └── azure_collector.py    # Core Azure collector + shared per-sub cache
 │   │   │   ├── prices/               # Pricing API clients
 │   │   │   │   ├── azure.py              # Azure Retail Pricing API client
 │   │   │   │   ├── aws.py                # AWS Pricing API client
@@ -200,26 +201,38 @@ Cloud-Reaper/
 │   │   │   └── utils/                # Utility modules
 │   │   │       ├── config_manager.py     # Centralized configuration management
 │   │   │       └── auth_check.py         # Azure credential validation
-│   │   ├── integrations/       # IPC & Go engine bridge
+│   │   ├── integrations/       # IPC & Go engine bridges
+│   │   │   ├── go_anomaly_bridge.py  # Anomaly microservice client
 │   │   │   ├── go_bridge.py          # Persistent pooled HTTP client & non-blocking bridge
-│   │   │   └── go_bridge_base.py     # Abstract bridge interface
+│   │   │   ├── go_bridge_base.py     # Abstract bridge interface
+│   │   │   ├── go_calculator_bridge.py # Calculator microservice client
+│   │   │   ├── go_rag_bridge.py      # Vector RAG microservice client
+│   │   │   ├── go_ratelimiter.py     # Token-bucket rate limiter client
+│   │   │   ├── go_stream_bridge.py   # Streaming task bridge
+│   │   │   ├── go_task_manager.py    # Background task manager client
+│   │   │   └── go_websocket.py       # Batched WebSocket emitter client
 │   │   ├── remediators/        # Automated remediation actions
 │   │   │   └── azure_remediator.py   # Azure resource remediation logic
 │   │   ├── engine/             # FinOps models, ML/RL engines, economics
-│   │   │   ├── models/               # SQLAlchemy ORM (13 tables, WAL pragmas, composite indexing)
-│   │   │   │   └── resources.py      # CloudResource, ActionLog, Budget, Vault models
+│   │   │   ├── db_migration.py       # Schema migration helpers
+│   │   │   ├── price_book.yaml       # Static SKU price reference book
+│   │   │   ├── models/               # SQLAlchemy ORM (20 tables, WAL pragmas, composite indexing)
+│   │   │   │   └── resources.py      # CloudResource, ActionLog, Budget, Vault, ML models
 │   │   │   ├── core/                 # Core FinOps engines
 │   │   │   │   ├── architect.py          # AI Architect Estimator (BOM + offline fallback)
-│   │   │   │   ├── calculator.py         # Cost calculator + RightsizingAgent (Q-learning)
+│   │   │   │   ├── background_tasks.py   # Async background task manager
+│   │   │   │   ├── calculator.py         # CostCalculator, RightsizingAgent, SpotEvictionPredictor
+│   │   │   │   ├── cost_optimizer.py     # Advanced cost optimization algorithms
+│   │   │   │   ├── cost_reporter.py      # Cost reporting and analysis
+│   │   │   │   ├── economics.py          # Unit economics (BusinessCorrelation, RegionalArbitrage)
 │   │   │   │   ├── logic.py              # ZombieScorer, BudgetForecaster, AnomalyDetector
 │   │   │   │   ├── scheduler.py          # Background job scheduler (FinOpsPipeline)
-│   │   │   │   ├── cost_reporter.py      # Cost reporting and analysis
-│   │   │   │   └── cost_optimizer.py     # Advanced cost optimization algorithms
-│   │   │   ├── economics.py          # Unit economics: MC=MR, BusinessCorrelation
-│   │   │   ├── workload.py           # WorkloadPersonality, SpotAdvisor
-│   │   │   ├── telemetry/            # Telemetry and metrics
+│   │   │   │   ├── schema.py             # Data validation schemas
+│   │   │   │   └── workload.py           # WorkloadPersonality, SpotAdvisor
+│   │   │   ├── telemetry/            # Telemetry and benchmarking
+│   │   │   │   ├── metrics_analyzer.py   # Telemetry metrics analysis
 │   │   │   │   ├── metrics_cli.py        # CLI tool for metrics inspection
-│   │   │   │   └── metrics_analyzer.py   # Telemetry metrics analysis
+│   │   │   │   └── performance_benchmark.py # Python vs Go performance benchmarks
 │   │   │   ├── copilot/              # AI Copilot engine
 │   │   │   │   ├── engine.py             # KnapsackCopilotEngine (Gemini 2.5 Flash)
 │   │   │   │   └── schemas.py            # Pydantic schemas for structured LLM output
@@ -227,19 +240,21 @@ Cloud-Reaper/
 │   │   │   │   ├── base.py               # Abstract AI backend interface
 │   │   │   │   ├── manager.py            # AI backend manager (Gemini, OpenAI, Ensemble)
 │   │   │   │   └── health.py             # AI backend health checking
-│   │   │   ├── notifications/        # Notification system
-│   │   │   ├── price_book.yaml       # Static SKU price reference book
-│   │   │   ├── notifier.py           # Multi-channel notification dispatcher
-│   │   │   └── schema.py             # Data validation schemas
-│   │   ├── rag/                # Retrieval-Augmented Generation engine
-│   │   │   └── engine.py             # BM25 + Gemini Embedding hybrid search + RRF
+│   │   │   └── notifications/        # Notification system
+│   │   │       └── notifier.py           # Multi-channel notification dispatcher
+│   │   ├── rag/                # Retrieval-Augmented Generation engines
+│   │   │   ├── engine.py             # BM25 + Gemini Embedding hybrid search + RRF
+│   │   │   └── enhanced_engine.py    # LearnableRanking (XGBoost/LightGBM), DPP, FAISS, Redis
 │   │   ├── security/           # Security and encryption modules
 │   │   │   └── vault_crypto.py       # PBKDF2-HMAC-SHA256 + Fernet encryption
-│   │   ├── services/           # Background services
+│   │   ├── services/           # Background & domain services
+│   │   │   ├── cost_optimization_service.py # Cost optimization orchestration service
+│   │   │   ├── credential_service.py # Multi-cloud credential management service
 │   │   │   ├── log_streamer.py       # WebSocket log streaming service
-│   │   │   └── pusher.py             # Notification service
+│   │   │   ├── pusher.py             # Prometheus Pushgateway & metrics pusher
+│   │   │   └── realtime_refresh.py   # Real-time dashboard refresh service
 │   │   ├── utils/              # Utility modules
-│   │   │   └── error_handler.py      # Centralized error handling
+│   │   │   └── error_handler.py      # Centralized error handling & logging
 │   │   └── web/                # FastAPI app, templates, static assets
 │   │       ├── app_async.py          # Main FastAPI/SocketIO application
 │   │       ├── routers/              # Modular API routers
@@ -250,10 +265,10 @@ Cloud-Reaper/
 │   │       │   ├── resources.py      # Blueprint: /api/resources (Snapshot inventory engine)
 │   │       │   └── cost_optimization.py # Blueprint: /api/cost-optimization
 │   │       ├── copilot_router.py     # Blueprint: /api/v1/copilot/optimize
-│   │       ├── metrics_router.py     # Blueprint: /api/metrics/*
-│   │       ├── search_router.py      # Blueprint: /api/search
-│   │       ├── templates/            # Jinja2 templates (16 pages, incl. finops.html — 3-phase FinOps Intelligence)
-│   │       └── static/              # CSS (Glassmorphism Dark Theme), JS (resource-inventory.js)
+│   │       ├── metrics_router.py     # Blueprint: /api/v1/finops/*
+│   │       ├── search_router.py      # Blueprint: /api/v1/docs/search
+│   │       ├── templates/            # Jinja2 templates (14 pages, incl. finops.html, docs.html, visualizer.html)
+│   │       └── static/               # CSS (Glassmorphism Dark Theme), JS (resource-inventory.js, docs.js)
 │   └── engine-go/              # Go High-Velocity Performance Core & Microservices
 │       ├── cmd/                # Standalone Go microservice servers (:7071 - :7076)
 │       │   ├── anomalyserver/        # Time-series anomaly detection (:7076)
@@ -267,23 +282,12 @@ Cloud-Reaper/
 │       ├── main_headless.go          # Headless entry point (build tag: headless)
 │       ├── go.mod & go.sum           # Go module dependencies
 │       └── internal/                 # Internal packages
-│           ├── arbitrage/            # Regional price arbitrage scanner
-│           ├── bridge/               # HTTP bridge server & StartUnifiedServer (collapsed sidecars)
-│           ├── collectors/           # Multi-cloud resource & parallel price scrapers
-│           │   ├── azure_scraper.go      # Azure ARM resource scanner
-│           │   ├── aws_scraper.go        # AWS EC2/EBS/S3 scanner
-│           │   ├── gcp_scraper.go        # GCP Compute/GKE scanner
-│           │   ├── k8s_scraper.go        # Kubernetes Metrics API scanner
-│           │   ├── k8s_optimizer.go      # MostAllocated bin-packing optimizer
-│           │   ├── network_scraper.go    # NSG + cross-AZ transit audit scanner
-│           │   ├── parallel_price_scraper.go      # Parallel price scraper with retry backoff
-│           │   ├── parallel_price_scraper_test.go # Price scraper unit tests
-│           │   └── price_client.go       # Azure Retail Pricing API client
-│           ├── ratelimiter/          # Token-bucket rate limiter
-│           │   ├── token_bucket.go       # Lockless rate limiter with retry-after backoff
-│           │   └── token_bucket_test.go  # Rate limiter unit tests
-│           ├── db/                   # Database bridge (WAL mode, busy timeout, pool capping)
-│           └── models/               # Shared Go resource model
+│           ├── analytics/, anomaly/, arbitrage/, background/
+│           ├── bridge/               # HTTP bridge server & RunUnifiedServer (collapsed sidecars)
+│           ├── cache/, calculator/, db/, desktop/, metrics/, ml/, models/, rag/, scoring/, scrapers/, streaming/
+│           ├── collectors/           # Multi-cloud resource & parallel price scrapers + unit tests
+│           ├── ratelimiter/          # Lockless token-bucket rate limiter + unit tests
+│           └── websocket/            # WebSocket broadcaster & batcher + unit tests
 ├── installer/                # Windows installer packaging
 │   ├── CloudReaper.iss           # Inno Setup script (per-user install, no admin)
 │   ├── build.ps1                 # One-command build: Go → PyInstaller → Inno Setup
@@ -292,9 +296,8 @@ Cloud-Reaper/
 │   ├── reaper_launcher.py        # Desktop launcher (Go unified engine + uvicorn)
 │   └── cloud_reaper.spec         # PyInstaller spec for the Windows bundle
 ├── tests/
-│   ├── unit/                   # Python unit tests (including test_inventory_snapshot_and_sqlite.py)
-│   ├── integration/            # Integration smoke tests
-│   └── experimental/           # Exploratory tests & scratch scripts
+│   ├── unit/                   # Python unit tests (14 test modules)
+│   └── integration/            # Pipeline & standalone Go integration tests
 └── .github/
     └── workflows/
         └── ci.yml              # 7-stage parallel CI pipeline
@@ -311,16 +314,16 @@ Cloud-Reaper/
 | **Database** | SQLite 3 (SQLAlchemy 2.0 ORM + aiosqlite driver) |
 | **Web Framework** | FastAPI + SocketIO (async WebSocket transport) |
 | **AI Copilot** | Google GenAI (`google-genai`) · Gemini 2.5 Flash · Bounded Knapsack Optimizer |
-| **AI Architect** | OpenAI (`openai>=1.50.0`) + Google Gemini (multi-provider BOM generation + offline fallback) |
-| **RAG Search** | BM25 sparse retrieval + Gemini Embedding dense retrieval + Reciprocal Rank Fusion (k=60) |
+| **AI Architect** | Google Gemini + OpenAI + Anthropic (multi-provider BOM generation + offline fallback) |
+| **RAG Search** | BM25 + Gemini Embedding + RRF (`engine.py`) · Optional XGBoost/LightGBM, SentenceTransformers, FAISS, Redis (`enhanced_engine.py`) |
 | **ML / Forecasting** | `statsmodels` (ARIMA, seasonal decomposition) · `scikit-learn` (GradientBoosting, regression) |
-| **RL Agent** | `stable-baselines3` + `gymnasium` (Q-learning right-sizing, 81-state space) |
-| **Data Science** | `numpy` · `pandas` · `scipy` · `pyarrow` |
+| **RL Agent** | NumPy Q-learning tabular agent (`RightsizingAgent`, 81-state space, environment-aware tiers) |
+| **Data Science** | `numpy` · `pandas` |
 | **Frontend** | HTML5, Vanilla JS, CSS (Glassmorphism Dark Theme, Adaptive Light/Dark Mode) |
-| **Charting** | Chart.js (real-time WebSocket-driven telemetry graphs) |
+| **Charting & Topology** | Chart.js (real-time WebSocket-driven telemetry graphs) · Cytoscape.js (topology graph) |
 | **PDF Export** | WeasyPrint |
-| **Encryption** | PBKDF2-HMAC-SHA256 (480K iterations, passcode verification) + Fernet (AES-128-CBC) |
-| **Audit Security** | SHA-256 chained hash ledger (blockchain-inspired tamper detection) |
+| **Encryption** | PBKDF2-HMAC-SHA256 (480K iterations) + Fernet (AES-128-CBC) |
+| **Audit Logging** | SQLAlchemy `ActionLog` & `ReapAction` persistence tables |
 | **Python Quality** | Ruff · Mypy · Pytest · Bandit · Safety |
 | **Go Quality** | Golangci-lint · go test · go vet |
 | **Containerization** | Docker (multi-stage build) · Docker Compose |
@@ -338,7 +341,7 @@ The Cloud-Reaper project has been verified to be correctly wired and fully funct
 - ✅ **Inventory Snapshot Engine**: Sub-millisecond reads from indexed DB snapshot (`ix_resources_lookup`), fire-and-forget background cloud scanning
 - ✅ **Persistent IPC**: Module-level persistent connection pool (`httpx.AsyncClient`) eliminating TCP handshake latency between Python and Go
 - ✅ **Parallel Price Scraping**: Concurrency-controlled scraper with pagination limits and HTTP 429 Retry-After backoff
-- ✅ **Test Coverage**: 130 passing tests (130 unit/integration, 3 skipped, 5 integration tests require live Go engine) spanning inventory snapshots, SQLite WAL concurrency, RAG search, Copilot knapsack optimization, price scrapers, and rate limiters
+- ✅ **Test Coverage**: 119 passing Python tests (1 skipped) across unit and pipeline suites, plus 8 Go unit tests across `ratelimiter`, `collectors`, and `websocket` packages (standalone `tests/integration/test_go_integration.py` targets live Go servers)
 - ✅ **Data Integrity**: Strictly real cloud provider data — zero simulated or fake data fallbacks
 - ✅ **Security First**: Dry-run mode enabled by default, read-only IAM policies, explicit remediation toggles
 - ⚠️ **AI Features**: Optional API keys for Gemini (`GEMINI_API_KEY`) and OpenAI (`OPENAI_API_KEY`)
@@ -354,7 +357,7 @@ Cloud-Reaper implements a **Security-First Architecture** with blast radius para
 - **👁️ Read-Only IAM Policies**: Default setup uses ReadOnlyAccess/ViewOnlyAccess permissions
 - **⚙️ Explicit Remediation Toggles**: Active remediation requires explicit configuration
 - **🔐 Scoped Write Permissions**: Remediation uses separate IAM roles with minimal required permissions
-- **📝 Audit Trail**: All actions logged with SHA-256 cryptographic signatures
+- **📝 Audit Trail**: Remediation and protection actions logged in `action_logs` and `reap_actions`
 
 ### Configuration
 
@@ -669,31 +672,32 @@ Seasonal-decomposition anomaly detection to eliminate weekday false positives:
 
 ### 🤖 Q-Learning Right-Sizing Agent — `RightsizingAgent` (`calculator.py`)
 
-Reinforcement learning agent for VM SKU recommendations:
+Reinforcement learning agent for VM SKU recommendations with environment-aware thresholds:
 
 | Parameter | Value |
 |---|---|
 | **State space** | (CPU, Mem, IOPS, Network) → 3 tiers each → **81 states** |
-| **Tiers** | Low (<30%), Medium (30–70%), High (≥70%) |
+| **Tiers (Production)** | Low (<30%), Medium (30–60%), High (≥60%) |
+| **Tiers (Dev-Test)** | Low (<20%), Medium (20–50%), High (≥50%) |
 | **Actions** | `stay`, `downscale`, `upscale`, `migrate_family` |
 | **Learning rate α** | 0.1 |
 | **Discount factor γ** | 0.9 |
 | **Exploration** | ε-greedy (ε=0.0 during inference for deterministic exploitation) |
-| **SLA safety** | High-risk flagged if CPU/Mem >80% during family migration |
+| **SLA safety** | High-risk flagged if CPU/Mem >80% (prod) or >70% (dev-test) during family migration |
 
-### 🔮 Predictive Scaling — `PredictiveScalingEngine` (`workload.py`)
+### 🧩 Workload Personality — `WorkloadPersonality` (`workload.py`)
 
-ARIMA(1,1,0) model with a 15-step forecast horizon:
+Additive seasonal decomposition (`period=24` default) to classify workload behavior:
 
-| Directive | Condition |
-|---|---|
-| `PRE_WARM` | Forecasted peak > 85% — scales up before the spike hits |
-| `SCALE_DOWN` | Forecasted peak < 20% AND current load < 30% |
-| `STAY` | Load within safe operating boundaries |
+| Personality | Condition | Recommendation |
+|---|---|---|
+| `Cyclic/Periodic` | Seasonality strength > 0.6 | Burstable (B-Series) for periodic burst handling |
+| `Erratic/Bursty` | Residual variance > seasonal variance | Compute-Optimized (F-Series) for unpredictable spikes |
+| `Stable` | Low variance across seasonal & residual components | Maintain current tier |
 
-### 🎯 Spot Instance Advisor — `SpotEvictionPredictor` (`workload.py`)
+### 🎯 Spot Instance Advisor — `SpotAdvisor` (`workload.py`) & `SpotEvictionPredictor` (`calculator.py`)
 
-GradientBoosting classifier (100 estimators, lr=0.1, depth=3) predicting eviction within 1–4 hours:
+Combines regional interruption risk estimation (`SpotAdvisor`) with a GradientBoosting classifier (`SpotEvictionPredictor`: 100 estimators, lr=0.1, depth=3) predicting eviction within 1–4 hours:
 
 - **Features**: `price_volatility`, `demand_index`, `region_capacity`
 - **Action**: If eviction probability ≥ 90% → triggers `migrate_gracefully` before forcible reclaim
@@ -746,9 +750,9 @@ POST /api/v1/copilot/optimize
 
 ## 🔍 RAG Documentation Search
 
-Cloud-Reaper includes a built-in **Retrieval-Augmented Generation** engine for searching the `Docs/` directory with hybrid retrieval.
+Cloud-Reaper includes a built-in **Retrieval-Augmented Generation** engine (`src/reaper/rag/engine.py`) for searching the `docs/` directory with hybrid retrieval, plus an optional ML-enhanced engine (`src/reaper/rag/enhanced_engine.py`).
 
-### 4-Stage Pipeline
+### 4-Stage Pipeline (`engine.py`)
 
 1. **Dense Retrieval** — Gemini Embedding for semantic vector similarity
 2. **Sparse Retrieval** — Custom BM25 with IDF smoothing for keyword matching
@@ -758,35 +762,23 @@ Cloud-Reaper includes a built-in **Retrieval-Augmented Generation** engine for s
 ### Features
 - **Contextual chunk situating** — Each chunk is prefixed with a document-level summary
 - **Sliding window enrichment** — Left/right sentence context for richer retrieval
+- **Enhanced ML options (`enhanced_engine.py`)** — Optional XGBoost/LightGBM/sklearn learnable ranking, DPP diversification, SentenceTransformers + FAISS local semantic search, and Redis caching
 - **Graceful degradation** — Falls back to Jaccard/overlap scoring when Gemini is unavailable
-- Drop any Markdown or text file into `Docs/` to make it instantly searchable
+- Drop any Markdown or text file into `docs/` to make it instantly searchable
 
 ```bash
-POST /api/search
+POST /api/v1/docs/search
 ```
 
 ---
 
-## 🔐 Cryptographic Audit Trails
+## 📝 Audit Logging
 
-Every action performed by Cloud-Reaper's optimization engine is logged with a **cryptographically signed hash chain** ensuring tamper-proof, mathematically verifiable audit trails.
+Cloud-Reaper persists operational and remediation activity in SQLite/PostgreSQL so every optimization action can be reviewed and audited:
 
-### How It Works
-
-1. An `action_logs` entry is created for each vault access or resource action
-2. Row metadata (`resource_id | action_type | details | timestamp | previous_hash`) is concatenated
-3. A **SHA-256 hash** is computed → stored as `signature`
-4. `previous_hash` links to the preceding row's `signature`, forming a **hash chain**
-5. Genesis row uses `previous_hash = "0000...0000"` (64 zeros)
-
-### Verification
-
-To verify any row:
-1. Query the row and its predecessor
-2. Recompute SHA-256 from row metadata + predecessor's `signature`
-3. Compare against the stored `signature`
-
-Any tampered row breaks the chain — all subsequent signatures become invalid.
+- **`action_logs` (`ActionLog`)**: Records `resource_id`, `action_type` (`REAP`, `KILL`, `PROTECTION_ADD`), `status` (`SUCCESS`, `FAILED`), `details`, and UTC `timestamp`.
+- **`reap_actions` (`ReapAction`)**: Records executed `DEALLOCATE` / `DELETE` commands with `authorized_by` attribution and UTC `timestamp`.
+- **`GET /api/activity`**: Surfaces recent audit activity in the web dashboard.
 
 ---
 
@@ -798,24 +790,25 @@ Cloud-Reaper includes a built-in encrypted vault for managing cloud credentials 
 
 | Layer | Algorithm | Details |
 |---|---|---|
-| **Passcode Verification** | PBKDF2-HMAC-SHA256 | **480,000** iterations + 16-byte random salt |
-| **Key Derivation** | PBKDF2-HMAC-SHA256 | 480,000 iterations → 32-byte Fernet key |
+| **Passcode Verification** | SHA-256 + random salt | 16-byte random salt stored in `vault_settings` |
+| **Key Derivation** | PBKDF2-HMAC-SHA256 | **480,000** iterations → 32-byte Fernet key |
 | **Symmetric Encryption** | Fernet (AES-128-CBC) | URL-safe base64 encoded tokens |
-| **Session Security** | Flask session | Key stored in-memory only; auto-purged after `VAULT_UNLOCK_TTL_SEC` (default 3600s) |
+| **Session Security** | Starlette `SessionMiddleware` | Key stored in signed session; auto-purged after `VAULT_UNLOCK_TTL_SEC` (default `3600`s) |
 
 ### Vault API
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/vault/status` | Returns vault configured/unlocked state |
-| `POST` | `/api/vault/setup` | Initializes vault with a user passcode |
+| `POST` | `/api/vault/setup` | Initializes vault with a user passcode (4-char PIN or ≥8-char password) |
 | `POST` | `/api/vault/unlock` | Validates passcode and unlocks vault |
 | `POST` | `/api/vault/lock` | Purges all keys from session |
 | `POST` | `/api/vault/reset` | Full wipe of all entries and settings |
 | `GET` | `/api/vault/entries` | Lists secret labels (payloads not returned) |
 | `POST` | `/api/vault/entries` | Encrypts and saves a new secret |
-| `GET` | `/api/vault/entries/<id>` | Decrypts and returns a specific secret |
-| `DELETE` | `/api/vault/entries/<id>` | Deletes a secret from the vault |
+| `GET` | `/api/vault/entries/{entry_id}` | Decrypts and returns a specific secret |
+| `DELETE` | `/api/vault/entries/{entry_id}` | Deletes a secret from the vault |
+| `POST` | `/api/vault/config` | Updates vault configuration |
 
 ---
 
@@ -823,9 +816,9 @@ Cloud-Reaper includes a built-in encrypted vault for managing cloud credentials 
 
 | Provider | Go Scanner | Python Collector | Price Client | Features |
 |---|---|---|---|---|
-| **Azure** | `azure_scraper.go` | `azure_collector.py` | `azure_prices.py` | VMs, Disks, Snapshots, NSGs, Monitor Metrics |
-| **AWS** | `aws_scraper.go` | `aws_collector.py` | `aws_prices.py` | EC2, EBS, S3, IAM resource scanning |
-| **GCP** | `gcp_scraper.go` | — | `gcp_prices.py` | Compute Engine, Persistent Disks, GCS, GKE |
+| **Azure** | `azure_scraper.go` | `azure_collector.py` | `azure.py` | VMs, Disks, Snapshots, NSGs, Monitor Metrics |
+| **AWS** | `aws_scraper.go` | — | `aws.py` | EC2, EBS, S3, IAM resource scanning |
+| **GCP** | `gcp_scraper.go` | — | `gcp.py` | Compute Engine, Persistent Disks, GCS, GKE |
 | **Kubernetes** | `k8s_scraper.go` | — | — | Pod metrics, node utilization, MostAllocated bin-packing |
 
 All non-Azure collectors implement the unified `CloudProvider` interface:
@@ -896,7 +889,7 @@ For complete documentation, see the [Documentation Hub](docs/README.md).
 
 ### Backend Features
 
-|| Feature | Gemini | OpenAI |
+| Feature | Gemini | OpenAI |
 |---------|--------|--------|
 | RAG Search | ✅ | ❌ |
 | AI Copilot | ✅ | ❌ |
@@ -911,7 +904,7 @@ The `src/reaper/engine/ai_backends/` module provides a unified interface for mul
 
 - **base.py**: Abstract base class defining the AI backend interface
 - **manager.py**: Backend manager supporting Gemini, OpenAI, and Ensemble modes
-- **health.py**: Health checking for all configured AI backends
+- **health.py**: Health checking for configured AI backends (Gemini, OpenAI, and Claude in ensemble mode)
 
 ### Health Check
 
@@ -926,31 +919,37 @@ print(health)
 
 ### Best Practices
 
-- **Production**: Use cloud APIs for best quality
-- **Hybrid**: Use ensemble mode for best results
-- **Testing**: Test with local models before cloud APIs
+- **Production**: Use cloud APIs for best quality (`AI_BACKEND=gemini` or `openai`)
+- **Hybrid**: Use `AI_BACKEND=ensemble` to combine available backends
 
 ---
 
 ## 🗄️ Database Schema
 
-Cloud-Reaper uses SQLite with **13 managed tables** (auto-initialized via `init_db()`):
+Cloud-Reaper uses SQLite with **20 managed tables** (auto-initialized via `init_db()`):
 
 | Table | Purpose |
 |---|---|
-| `resources` | Multi-cloud resource inventory (VMs, disks, snapshots) — JSONB tags |
-| `cost_history` | Historical daily cost data (ACTUAL / AMORTIZED) |
-| `reap_actions` | Reap command execution log (DEALLOCATE, DELETE) |
+| `resources` | Multi-cloud resource inventory (`CloudResource`) with JSON attributes & `ix_resources_lookup` index |
+| `legacy_resources` | Legacy resource table (`Resource`) linked to historical cost/action tables |
+| `cost_history` | Historical daily cost data (`ACTUAL` / `AMORTIZED`) |
+| `reap_actions` | Reap command execution log (`DEALLOCATE`, `DELETE`, `authorized_by`) |
 | `recommendations` | AI-generated rightsizing and GreenOps recommendations |
-| `action_logs` | **Cryptographically signed** SHA-256 hash chain audit trail |
-| `business_metrics` | Unit economics data (active users, API requests, CI/CD builds) |
-| `region_price_cache` | Lazy-cached multi-cloud SKU pricing per region (Numeric 15,6) |
+| `action_logs` | Operational & remediation activity log (`REAP`, `KILL`, `PROTECTION_ADD`) |
+| `business_metrics` | Unit economics data (active users, API requests) |
+| `region_price_cache` | Lazy-cached multi-cloud SKU pricing per region (`Numeric(15, 6)`) |
 | `vault_settings` | Single-row vault config (PBKDF2 salt + passcode verifier) |
-| `vault_entries` | Fernet-encrypted secret entries (credential, passcode, note) |
-| `cloud_connections` | Multi-cloud provider credential manifests (JSONB) |
-| `budgets` | Cost envelopes by scope (TAG / PROVIDER / ACCOUNT) |
+| `vault_entries` | Fernet-encrypted secret entries (`credential`, `passcode`, `note`) |
+| `cloud_connections` | Multi-cloud provider credential manifests (`JSON`) |
+| `budgets` | Cost envelopes by scope (`TAG` / `SUBSCRIPTION` / `PROVIDER`) |
 | `budget_alerts` | Notification thresholds + channel configs per budget |
-| `cloud_commitments` | Reserved Instance and Savings Plan contracts (AWS + Azure) |
+| `cloud_commitments` | Reserved Instance and Savings Plan contracts (AWS + Azure + GCP) |
+| `optimization_baselines` | Post-rightsizing baselines used to evaluate commitment coverage |
+| `capacity_predictions` | Predictive capacity planning forecasts and confidence intervals |
+| `anomaly_explanations` | Root-cause analysis explanations and causal factors for spend anomalies |
+| `chat_conversations` | Natural language query history and generated SQL/responses |
+| `alert_feedback` | User feedback (`acknowledge`, `dismiss`, `snooze`, `action_taken`) on alerts |
+| `alert_optimizations` | Tuned alert thresholds and adjustment rationale |
 
 Schema auto-initializes via `bootstrap.py` or `init_db()`.
 
@@ -965,10 +964,12 @@ Schema auto-initializes via `bootstrap.py` or `init_db()`.
 | `GET` | `/api/resources/inventory` | Paginated snapshot query with `category`, `status`, and `search` filters and summary analytics |
 | `GET` | `/api/resources/inventory/summary` | Lightweight instant resource counts and category breakdown directly from DB snapshot |
 | `POST` | `/api/resources/scan` | Trigger an asynchronous, non-blocking background cloud scan via the Go bridge |
-| `GET` | `/api/resources/export` | Stream inventory snapshot as CSV or JSON export |
+| `GET` | `/api/resources/export/csv` | Stream inventory snapshot as a CSV download |
+| `GET` | `/api/resources/export/json` | Stream inventory snapshot as a JSON download |
 | `GET` | `/api/resources/search` | Search cloud resources by name, type, resource group, or tag |
-| `GET` | `/api/resources/{resource_id}` | Detailed resource attributes, configuration, and estimated monthly cost |
-| `GET` | `/resources` | Interactive Resource Inventory web page |
+| `POST` | `/api/resources/dismiss` | Dismiss a resource recommendation (body payload) |
+| `POST` | `/api/resources/{resource_id}/dismiss` | Dismiss a resource recommendation by path ID |
+| `GET` | `/resource-inventory` | Interactive Resource Inventory web page |
 
 ### Core Scanning & Remediation
 
@@ -988,12 +989,13 @@ When running the Go performance core in unified mode (`./bin/reaper-engine --mod
 | `POST` | `/scan` | Bridge | Concurrently scrape cloud resources and upsert directly into SQLite |
 | `GET` | `/prices` | Bridge | Query cloud retail pricing catalog |
 | `POST` | `/prices/parallel` | Bridge | Parallel price scraping with concurrency limits and HTTP 429 retry-after backoff |
+| `GET` / `POST` | `/api/v1/topology/*` | Topology | Infrastructure topology graph (`graph`) and discovery scan (`scan`) |
 | `ANY` | `/api/tasks/*` | Tasks | High-throughput asynchronous task manager |
 | `ANY` | `/api/ratelimit/*` | Rate Limiter | Distributed token-bucket rate limiter inspection and token reservation |
-| `POST` | `/api/rag/*` | Vector RAG | Vectorized document indexing and dense similarity search |
+| `POST` | `/api/rag/*` | Vector RAG | Vectorized document indexing and dense/sparse similarity search |
 | `POST` | `/api/calculator/*` | Calculator | Vectorized cost estimation & amortized pricing engine |
 | `POST` | `/api/anomaly/*` | Anomaly | Time-series Z-score residual anomaly engine |
-| `GET` | `/api/ws` | Broadcaster | Real-time WebSocket event broadcaster and telemetry batcher |
+| `GET` / `POST` | `/ws/metrics`, `/api/ws/*` | Broadcaster | Real-time WebSocket event broadcaster and telemetry batcher |
 
 ### Settings & Cloud Connections
 
@@ -1012,26 +1014,32 @@ When running the Go performance core in unified mode (`./bin/reaper-engine --mod
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/financial` | Financial intelligence dashboard |
-| `GET` | `/api/metrics/compute-waste` | Compute waste index analysis |
+| `POST` | `/api/v1/finops/telemetry-insights` | Compute waste index analysis from Prometheus telemetry |
 | `POST` | `/api/finops/anomalies/triage` | AI-powered anomaly triage and playbook generation |
+| `GET` | `/api/finops/spot-prediction` | Spot interruption risk & GradientBoosting eviction prediction |
+| `GET` | `/api/finops/k8s/bin-packing` | Kubernetes/AKS node bin-packing efficiency assessment |
+| `GET` | `/api/finops/k8s/hibernation` | Non-production cluster zero-downtime hibernation savings |
+| `GET` | `/api/finops/ai-tokens` | Recorded AI backend & conversation token usage summary |
 
 ### AI & Search
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `POST` | `/api/v1/copilot/optimize` | Cost-Bounded Copilot (Gemini 2.5 Flash) |
-| `POST` | `/api/search` | RAG documentation search |
-| `GET` | `/build_with_ai` | AI Architect Estimator (interactive BOM builder) |
+| `POST` | `/api/v1/docs/search` | RAG documentation search |
+| `GET` | `/build-with-ai` | AI Architect Estimator (interactive BOM builder) |
 
 ### Infrastructure & UI
 
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/dashboard` | Executive FinOps overview dashboard |
 | `GET` | `/finops` | **FinOps Intelligence** — 3-phase Inform/Optimize/Operate dashboard with Tag Health, Budget Burn-rate, Commitments, Anomaly Triage, Unit Economics, RI Advisor, GreenOps, and Kill-Switch |
+| `GET` | `/cost-optimization` | Cost optimization recommendations dashboard |
 | `GET` | `/pricing` | Regional price intelligence dashboard |
 | `GET` | `/integrations` | Multi-channel alerting hub configuration |
 | `GET` | `/monitor` | Real-time monitoring dashboard |
-| `GET` | `/topology` | Real-time infrastructure topology visualizer |
+| `GET` | `/visualizer` | Real-time infrastructure topology visualizer (Cytoscape.js) |
 | `GET` | `/settings` | Settings & vault management UI |
 | `GET` | `/about` | Project info & architecture overview |
 | `GET` | `/docs` | In-app RAG-powered documentation browser |
@@ -1129,10 +1137,10 @@ cp .env.example .env
 
 | Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | ❌ | Database connection string (SQLite by default) | `sqlite:///./data/reaper.db` |
+| `DATABASE_URL` | No | Database connection string (default: `sqlite:///./data/reaper.db`; PostgreSQL optional) |
 | `FLASK_PORT` | No | Dashboard port (default: `5001`) |
 | `FLASK_HOST` | No | Dashboard bind host (default: `127.0.0.1`) |
-| `FLASK_DEBUG` | No | Enable Flask debug mode (`True` / `False`) |
+| `FLASK_DEBUG` | No | Enable debug mode (`True` / `False`) |
 | `AZURE_SUBSCRIPTION_ID` | **For Azure** | Azure subscription to scan (required for metrics) |
 | `AZURE_TENANT_ID` | **For Azure** | Azure AD tenant ID (required for metrics) |
 | `AZURE_CLIENT_ID` | **For Azure** | Service Principal app ID (required for metrics) |
@@ -1142,19 +1150,19 @@ cp .env.example .env
 | `AWS_REGION` | **For AWS** | Default AWS region (required for metrics) |
 | `GEMINI_API_KEY` | For AI Features | Google AI Studio API key for Copilot & RAG |
 | `OPENAI_API_KEY` | For AI Features | OpenAI API key for AI Architect |
+| `AI_BACKEND` | No | AI backend mode (`gemini`, `openai`, or `ensemble`; default: `gemini`) |
 | `REAPER_METRICS_EMIT_SEC` | No | WebSocket metrics emit interval (default: `8`) |
 | `VAULT_UNLOCK_TTL_SEC` | No | Vault session auto-lock TTL (default: `3600`) |
-
-**Important Notes**:
-- Cloud provider credentials are now **required** for metrics functionality
-- The system will not display simulated/fallback data - only real cloud data
-- Configure at least one cloud provider (Azure, AWS, or GCP) to use metrics features
-- AI features require respective API keys but are optional for basic scanning
-- For GCP: `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`
-
 | `DISCORD_WEBHOOK_URL` | Optional | Discord alerting webhook |
 | `SLACK_WEBHOOK_URL` | Optional | Slack alerting webhook |
 | `TEAMS_WEBHOOK_URL` | Optional | Microsoft Teams alerting webhook |
+
+**Important Notes**:
+- Cloud provider credentials are **required** for live metrics functionality
+- The system does not display simulated/fallback data — only real cloud data
+- Configure at least one cloud provider (Azure, AWS, or GCP) to use metrics features
+- AI features require respective API keys but are optional for basic scanning
+- For GCP: `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`
 
 ---
 
@@ -1163,24 +1171,15 @@ cp .env.example .env
 Full history in **[CHANGELOG.md](CHANGELOG.md)**.
 
 **Recent Highlights:**
-- **Unified Go Engine Mode (`--mode unified`)**: Introduced single-binary collapsed execution mode for the Go core on port 7070, housing Bridge, Tasks, Rate Limiting, RAG, Calculator, Anomaly, and WebSocket broadcaster in a single resident process for zero Docker overhead during local development.
-- **Asynchronous SQLite Inventory Snapshot Architecture**: Replaced blocking external cloud API calls on dashboard loads with sub-millisecond local SQLite snapshot queries (`GET /api/resources/inventory`), composite index lookup (`ix_resources_lookup`), and background-dispatched scans (`POST /api/resources/scan`).
-- **Database Concurrency & WAL Mode**: Hardened SQLite across Python (SQLAlchemy sync + aiosqlite async) and Go (`internal/db/db.go`) with automatic Write-Ahead Logging (`PRAGMA journal_mode=WAL`), 5-second busy timeout (`PRAGMA busy_timeout=5000`), normal synchronous mode, connection pool capping (2 in Go, 5 in Python), and unified automatic path resolution to `<repo-root>/data/reaper.db`.
-- **Persistent Connection-Pooled IPC**: Upgraded `go_bridge.py` to maintain a singleton `httpx.AsyncClient` connection pool (max 10 connections, keepalive 30s) with thread-safe locking, eliminating per-request TCP teardown and redundant `/health` roundtrips.
-- **Parallel Price Scraper with Throttling Backoff**: Added goroutine-pooled parallel retail price scraper with pagination capping and automatic `Retry-After` parsing for cloud API 429 throttling, supported by dedicated unit test suites.
-- **Lockless Token-Bucket Rate Limiter**: Removed mutex contention during sleep/wait in `token_bucket.go` and added dynamic backoff adjustments (`AdjustForRetryAfter`).
-- **Interactive Resource Inventory UI**: Shipped real-time client-side search, category tabs (Compute, Storage, Network, Database, etc.), status filters (Active, Idle, Orphaned), instant pagination, and one-click "Trigger Scan" with live scanning status toast/badges.
-- **New Unit & Integration Tests**: Added `test_inventory_snapshot_and_sqlite.py`, `parallel_price_scraper_test.go`, and `token_bucket_test.go`, expanding test coverage to 59 passing unit tests.
-- **Microservices Docker Composition**: Root `docker-compose.yml` orchestrating 7 dedicated Go microservices, Python FastAPI app, and Redis 7 with container healthchecks and standalone profile support.
-- **Cross-Platform Bootstrap CLI**: Enhanced `bootstrap.py` into a versatile CLI tool (`run`, `check`, `install`, `build`, `scan`, `metrics`, `web`, `clean`) with automated Windows UTF-8/ANSI support, fail-fast command execution, and robust pip virtualenv upgrading.
-- **Bootstrap Performance Optimizations**: Added parallel builds (ThreadPoolExecutor), Go build caching, incremental builds (skip unchanged binaries), and binary size optimization (`-ldflags "-s -w"`). Full builds now ~60-70% faster, incremental builds ~98% faster.
-- **URL Routing Bug Fixes**: Fixed critical import error in vault.py (`setup_vault` → `vault_setup`), improved path parameter type conversion (404 instead of 422 for invalid IDs), and added documentation for Azure resource ID slash limitations.
-- **Dependency Hardening**: Upgraded Python runtime dependencies to Python 3.12+ standards with native `python-socketio` and explicit framework dependencies.
-- **Metrics System Overhaul**: Removed all simulated/fallback data from metrics system - now requires real cloud provider credentials only
-- **Enhanced Error Handling**: Improved error messaging for missing cloud credentials and SDK dependencies
-- **Performance**: Upgraded `ruff` for faster static analysis; stabilized hybrid Go/Python execution pipelines and reduced memory footprint across resource scrapers
-- **UI/UX**: Shipped glassmorphism redesign for vault and cloud provider UIs; fine-tuned cyan/slate color palette across the dashboard; added About page, Kubernetes Agent card, and enriched Budget Alerts tab
-- **New Models**: Added `Budget`, `BudgetAlert`, and `CloudCommitment` SQLAlchemy tables with unit tests
+- **Shared `AzureCollector` Instance Caching**: Added `get_azure_collector()` per-subscription caching across web handlers (`app_async.py`, `financial.py`, `finops.py`, `resources.py`, `cost_optimization_service.py`), avoiding redundant `DefaultAzureCredential` and ~9 management client initializations per request.
+- **Windows Desktop Installer**: Added `installer/` (Inno Setup script `CloudReaper.iss`, `build.ps1`, `env.example`) and `packaging/` (`reaper_launcher.py`, `cloud_reaper.spec`) to ship a self-contained per-user Windows installer bundling the Go unified engine and FastAPI dashboard.
+- **Dependency & Test Hygiene**: Bumped dependency minimums in `requirements.txt` and `requirements-dev.txt`, marked standalone `tests/integration/test_go_integration.py` (`__test__ = False`), and aligned `test_rag_search.py` with the `docs/*.md` browser.
+- **Ollama Removal & Code Cleanup**: Removed Ollama backend code and test-only `PredictiveScalingEngine`; simplified AI backend configuration to Gemini, OpenAI, and Ensemble modes.
+- **Unified Go Engine Mode (`--mode unified`)**: Single-binary collapsed execution mode for the Go core on port 7070, housing Bridge, Tasks, Rate Limiting, RAG, Calculator, Anomaly, and WebSocket broadcaster in a single resident process.
+- **Asynchronous SQLite Inventory Snapshot Architecture**: Sub-millisecond local SQLite snapshot queries (`GET /api/resources/inventory`), composite index lookup (`ix_resources_lookup`), and background-dispatched scans (`POST /api/resources/scan`).
+- **Database Concurrency & WAL Mode**: Hardened SQLite across Python (SQLAlchemy sync + `aiosqlite` async) and Go (`internal/db`) with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), 5-second busy timeout (`PRAGMA busy_timeout=5000`), normal synchronous mode, connection pool capping, and unified path resolution to `<repo-root>/data/reaper.db`.
+- **Persistent Connection-Pooled IPC**: Singleton `httpx.AsyncClient` connection pool in `go_bridge.py` eliminating per-request TCP teardown and redundant `/health` roundtrips.
+- **Parallel Price Scraper & Lockless Rate Limiter**: Goroutine-pooled parallel retail price scraper with pagination capping and automatic `Retry-After` parsing for HTTP 429 throttling alongside lockless `token_bucket.go`.
 
 ---
 
