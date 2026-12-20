@@ -59,7 +59,7 @@ elif "sqlite" in DATABASE_URL:
     ASYNC_DATABASE_URL = DATABASE_URL.replace("sqlite://", "sqlite+aiosqlite://")
 
 
-def _apply_sqlite_pragmas(dbapi_conn, _connection_record) -> None:  # noqa: ANN001
+def _apply_sqlite_pragmas(dbapi_conn, _connection_record) -> None:
     """Enable WAL journal mode, busy timeout, and NORMAL fsync on every new
     SQLite connection.  WAL allows concurrent readers alongside the single
     writer and eliminates the "database is locked" errors that the old
@@ -372,6 +372,24 @@ class OptimizationBaseline(Base):
     confidence_score = Column(Numeric(5, 4), nullable=False)
     estimated_savings = Column(Numeric(15, 4), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    updated_at = Column(
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class AppSetting(Base):
+    """Durable key/value application settings (UI preferences, applied policies).
+
+    Replaces the ephemeral in-memory ``settings_state`` dict so configuration
+    survives restarts and is shared across workers.
+    """
+
+    __tablename__ = "app_settings"
+
+    key = Column(String(200), primary_key=True)
+    value = Column(JSON, nullable=False)
     updated_at = Column(
         DateTime,
         default=lambda: datetime.now(UTC),

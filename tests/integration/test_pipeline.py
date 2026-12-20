@@ -146,28 +146,23 @@ def test_sequential_pipeline():
         telemetry_data=telemetry_data, provider="azure", lookback_days=7
     )
 
-    if results["pipeline_status"] == "completed":
-        print(f"  ✓ Pipeline completed successfully in {results['execution_time_seconds']:.2f}s")
+    assert results["pipeline_status"] == "completed", results.get("error")
+    print(f"  ✓ Pipeline completed successfully in {results['execution_time_seconds']:.2f}s")
 
-        # Verify sequential execution
-        expected_stages = [
-            "telemetry_classification",
-            "rightsizing_analysis",
-            "baseline_update",
-            "commitment_management",
-        ]
-        for stage in expected_stages:
-            if stage in results["stages"]:
-                status = "✓" if results["stages"][stage]["success"] else "✗"
-                print(f"    {status} {stage}: {results['stages'][stage]['success']}")
+    # Verify sequential execution
+    expected_stages = [
+        "telemetry_classification",
+        "rightsizing_analysis",
+        "baseline_update",
+        "commitment_management",
+    ]
+    for stage in expected_stages:
+        if stage in results["stages"]:
+            status = "✓" if results["stages"][stage]["success"] else "✗"
+            print(f"    {status} {stage}: {results['stages'][stage]['success']}")
 
-        print(f"  Final recommendations: {len(results['final_recommendations'])}")
-        print("  [PASS] Sequential pipeline execution validated")
-    else:
-        print(f"  [FAIL] Pipeline execution failed: {results.get('error')}")
-        return False
-
-    return True
+    print(f"  Final recommendations: {len(results['final_recommendations'])}")
+    print("  [PASS] Sequential pipeline execution validated")
 
 
 def run_all_tests():

@@ -251,16 +251,40 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate subscription ID format (basic check)
-	if req.SubscriptionID == "" || len(req.SubscriptionID) < 5 {
-		writeError(w, http.StatusBadRequest, "subscription_id is required and must be at least 5 characters")
+	provider := strings.ToLower(req.Provider)
+
+	// Dispatch to the provider-specific scraper instead of always using Azure.
+	scraper, err := collectors.NewProvider(provider)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	scraper := &collectors.AzureScraper{}
-	if err := scraper.Authenticate(map[string]string{
+	// Build the credential map: request fields first, then merge any active
+	// cloud connection stored in the shared SQLite vault (cloud_connections).
+	creds := map[string]string{
 		"subscription_id": req.SubscriptionID,
-	}); err != nil {
+		"provider":        provider,
+	}
+	if stored, credErr := db.GetActiveCloudCredentials(provider); credErr == nil {
+		for k, v := range stored {
+			if s, ok := v.(string); ok && creds[k] == "" {
+				creds[k] = s
+			}
+		}
+	}
+
+	// For Azure a subscription ID is mandatory (request or stored vault);
+	// for AWS/GCP the stored/request credentials are validated by Authenticate.
+	if provider == "azure" && creds["subscription_id"] == "" {
+		writeError(w, http.StatusBadRequest, "subscription_id is required for azure (or set AZURE_SUBSCRIPTION_ID / add a cloud connection)")
+		return
+	}
+	if creds["subscription_id"] == "" {
+		delete(creds, "subscription_id")
+	}
+
+	if err := scraper.Authenticate(creds); err != nil {
 		writeError(w, http.StatusUnauthorized, fmt.Sprintf("authenticate: %v", err))
 		return
 	}
@@ -283,13 +307,17 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 	// ─────────────────────────────────────────────────────────────────────────
 
 	result := scanResult{
-		UserName:         collectors.GetAzureUserName(),
 		SubscriptionName: req.SubscriptionID,
 		OrphanedDisks:    []orphanedResource{},
 		OrphanedSnaps:    []orphanedResource{},
 		ActiveVMs:        []string{},
 		VMReports:        []vmReport{},
 		DBStats:          stats,
+	}
+	if provider == "azure" {
+		result.UserName = collectors.GetAzureUserName()
+	} else {
+		result.UserName = provider
 	}
 
 	for _, res := range resources {
@@ -382,11 +410,11 @@ func handleParallelPrices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Services   []string `json:"services"`
-		Concurrency int     `json:"concurrency"`
-		Region     string   `json:"region"`
+		Services    []string `json:"services"`
+		Concurrency int      `json:"concurrency"`
+		Region      string   `json:"region"`
 	}
-	
+
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)
 		return
@@ -418,10 +446,10 @@ func handleParallelPrices(w http.ResponseWriter, r *http.Request) {
 
 	// Create parallel price client with configurable rate limit
 	client := collectors.NewParallelPriceClientWithRateLimit(req.Concurrency, defaultRateLimit)
-	
+
 	var prices []map[string]interface{}
 	var err error
-	
+
 	if req.Region != "" {
 		// Regional price fetch
 		prices = client.GetPricesByRegion(req.Services, req.Region)
@@ -431,13 +459,13 @@ func handleParallelPrices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := map[string]interface{}{
-		"prices": prices,
-		"count":  len(prices),
-		"region": req.Region,
+		"prices":      prices,
+		"count":       len(prices),
+		"region":      req.Region,
 		"concurrency": req.Concurrency,
-		"rate_limit": defaultRateLimit,
+		"rate_limit":  defaultRateLimit,
 	}
-	
+
 	if err != nil {
 		response["error"] = err.Error()
 	}

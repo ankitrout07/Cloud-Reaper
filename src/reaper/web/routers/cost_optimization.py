@@ -11,13 +11,7 @@ from reaper.engine.core.cost_optimizer import (
 )
 from reaper.engine.core.cost_reporter import AutomatedCostReporter, ReportFormat, ReportPeriod
 from reaper.utils.error_handler import get_logger
-
-
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
+from reaper.web.compat import jsonify
 
 logger = get_logger(__name__)
 
@@ -236,7 +230,7 @@ async def generate_cost_report(request: Request):
                 "status": "success",
                 "format": format_type,
                 "report": report_content,
-                "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "generated_at": datetime.datetime.now(datetime.UTC).isoformat(),
             }
         )
     except Exception as e:

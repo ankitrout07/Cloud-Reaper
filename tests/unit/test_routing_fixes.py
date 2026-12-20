@@ -16,11 +16,11 @@ class RoutingFixesTestCase(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
 
-    def test_vault_config_alias_works(self):
-        """Test that /api/vault/config alias routes correctly to vault_setup."""
+    def test_vault_setup_route_works(self):
+        """Test that the canonical /api/vault/setup route works (alias removed)."""
         # This should not raise an ImportError
         payload = {"passcode": "test12345678", "confirm": "test12345678", "passcode_type": "password"}
-        response = self.client.post("/api/vault/config", json=payload)
+        response = self.client.post("/api/vault/setup", json=payload)
 
         # We expect either success (if vault not configured) or error (if already configured)
         # but NOT an ImportError or 500 due to the broken import
@@ -69,29 +69,31 @@ class RoutingFixesTestCase(unittest.TestCase):
             self.assertEqual(data["status"], "error")
             self.assertIn("not found", data["message"].lower())
 
-    def test_finops_commitment_aliases_exist(self):
-        """Test that commitment alias routes exist and delegate correctly."""
-        # These should not return 404 (they may return other errors based on state)
-        response = self.client.post("/api/finops/commitment/simulate", json={"hourly_spend": 10.0})
+    def test_finops_commitment_routes_exist(self):
+        """Test that canonical commitment routes exist (singular aliases removed)."""
+        response = self.client.post("/api/finops/commitments/simulate", json={"hourly_spend": 10.0})
         self.assertNotEqual(response.status_code, 404)
 
-        response = self.client.post("/api/finops/commitment/purchase", json={"simulation": {}})
+        response = self.client.post("/api/finops/commitments/purchase", json={"simulation": {}})
         self.assertNotEqual(response.status_code, 404)
 
-    def test_finops_budget_status_aliases_exist(self):
-        """Test that budget status alias routes exist."""
-        response = self.client.get("/api/finops/budget-status")
+    def test_finops_budget_status_routes_exist(self):
+        """Test that canonical budget/tag routes exist (hyphenated aliases removed)."""
+        response = self.client.get("/api/finops/budget/status")
         self.assertNotEqual(response.status_code, 404)
 
-        response = self.client.get("/api/finops/tag-health")
+        response = self.client.get("/api/finops/tags/health")
         self.assertNotEqual(response.status_code, 404)
 
     def test_resources_dismiss_with_slashes_workaround(self):
         """Test that /api/resources/dismiss accepts resource_id in body (for IDs with slashes)."""
-        # This should work even with slashes in the ID
+        # Dismissal now persists to the DB and 404s on unknown resources — mock it.
         resource_id_with_slashes = "/subscriptions/abc/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1"
         payload = {"resource_id": resource_id_with_slashes, "reason": "Test"}
-        response = self.client.post("/api/resources/dismiss", json=payload)
+        with patch(
+            "reaper.web.routers.resources._persist_dismissal", return_value=True
+        ):
+            response = self.client.post("/api/resources/dismiss", json=payload)
 
         # Should return success (mocked function)
         self.assertEqual(response.status_code, 200)

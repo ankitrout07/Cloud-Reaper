@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -63,20 +62,10 @@ func (bdb *BatchDB) BatchInsertResources(ctx context.Context, resources []Resour
 		Errors: make([]error, 0),
 	}
 
-	// Prepare insert statement matching db.go schema
-	stmt, err := bdb.pool.PrepareContext(ctx, `
-		INSERT INTO resources (id, name, type, region, tags, active, is_protected, is_unallocated, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			type = EXCLUDED.type,
-			region = EXCLUDED.region,
-			tags = EXCLUDED.tags,
-			active = EXCLUDED.active,
-			is_protected = EXCLUDED.is_protected,
-			is_unallocated = EXCLUDED.is_unallocated,
-			last_seen = EXCLUDED.last_seen
-	`)
+	// Prepare insert statement matching the CloudResource schema used by
+	// UpsertResources (resources: id, provider, resource_type, region,
+	// cost_attributes, last_scanned).
+	stmt, err := bdb.pool.PrepareContext(ctx, resourcesUpsertSQL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare statement: %w", err)
 	}
@@ -92,25 +81,13 @@ func (bdb *BatchDB) BatchInsertResources(ctx context.Context, resources []Resour
 		go func() {
 			defer wg.Done()
 			for resource := range jobs {
-				// Convert tags map to JSON string for storage
-				tagsJSON := "{}"
-				if len(resource.Tags) > 0 {
-					if jsonBytes, err := json.Marshal(resource.Tags); err == nil {
-						tagsJSON = string(jsonBytes)
-					}
+				args, err := resourceUpsertArgs(resource)
+				if err != nil {
+					results <- err
+					continue
 				}
 
-				_, err := stmt.ExecContext(ctx,
-					resource.ID,
-					resource.Name,
-					resource.Type,
-					resource.Region,
-					tagsJSON,
-					resource.Active,
-					resource.IsProtected,
-					resource.IsUnallocated,
-					resource.LastSeen,
-				)
+				_, err = stmt.ExecContext(ctx, args...)
 				results <- err
 			}
 		}()

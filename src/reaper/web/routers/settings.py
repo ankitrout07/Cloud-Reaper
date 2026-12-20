@@ -12,7 +12,7 @@ from typing import Any, cast
 from azure.identity import DefaultAzureCredential
 from azure.mgmt.subscription import SubscriptionClient
 from dotenv import load_dotenv, set_key
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from reaper.collectors.utils.config_manager import save_config
@@ -27,21 +27,17 @@ from reaper.web.app_async import (
     PROVIDER_AUTH_STATE,
     _reaper_engine_binary,
     calc,
+    persist_settings_state,
     settings_state,
 )
-
-
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
+from reaper.web.compat import jsonify
+from reaper.web.deps import require_mutation_auth
 
 logger = get_logger(__name__)
 
 router = APIRouter(tags=["settings"])
 
-@router.post("/api/settings/sync")
+@router.post("/api/settings/sync", dependencies=[Depends(require_mutation_auth)])
 async def sync_settings(request: Request):
     try:
         data = await request.json()
@@ -97,7 +93,7 @@ def _cloud_connections_summary() -> tuple[dict[str, dict[str, Any]], str]:
     finally:
         db.close()
 
-@router.post("/api/settings/update")
+@router.post("/api/settings/update", dependencies=[Depends(require_mutation_auth)])
 async def update_settings(request: Request):
     try:
         data = await request.json()
@@ -127,6 +123,7 @@ def handle_set_currency(data):
     code = data.get("value")
     if calc.set_currency(code):
         settings_state["currency"] = code
+        persist_settings_state()
         return {"status": "success", "msg": f"Currency set to {code}"}
     return JSONResponse(
         status_code=400, content={"status": "error", "msg": "Invalid currency code"}
@@ -140,21 +137,25 @@ def handle_sync_pricebook(_data):
 def handle_set_strategy(data):
     strategy = data.get("value")
     settings_state["idle_strategy"] = strategy
+    persist_settings_state()
     return {"status": "success", "msg": f"Strategy set to {strategy}"}
 
 def handle_save_subscriptions(data):
     subs = data.get("value", [])
     settings_state["selected_subscriptions"] = subs
+    persist_settings_state()
     return {"status": "success", "msg": f"Target scope updated: {len(subs)} subscriptions"}
 
 def handle_set_sleep_schedule(data):
     settings_state["scheduled_sleep"] = data.get("value")
+    persist_settings_state()
     return {"status": "success", "msg": "Scheduled Sleep updated"}
 
 def handle_update_compliance(data):
     tags = data.get("tags", "").split(",")
     settings_state["mandatory_tags"] = [t.strip().lower() for t in tags if t.strip()]
     settings_state["auto_flag_compliance"] = data.get("auto_flag", True)
+    persist_settings_state()
     return {"status": "success", "msg": "Compliance Policy updated"}
 
 def handle_update_integrations(data):
@@ -179,10 +180,12 @@ def handle_update_integrations(data):
         elif "slack" in legacy_url:
             settings_state["slack_webhook_url"] = legacy_url
 
+    persist_settings_state()
     return {"status": "success", "msg": "Integrations updated"}
 
 def handle_update_billing(data):
     settings_state["budget_threshold"] = float(data.get("threshold", 1000.0))
+    persist_settings_state()
     return {"status": "success", "msg": "Billing thresholds updated"}
 
 def handle_initial_setup(data):
@@ -193,7 +196,7 @@ def handle_initial_setup(data):
         status_code=500, content={"status": "error", "msg": "Could not write to .env"}
     )
 
-@router.post("/api/settings/connect-azure")
+@router.post("/api/settings/connect-azure", dependencies=[Depends(require_mutation_auth)])
 async def connect_azure(request: Request):
     try:
         data = await request.json()
@@ -225,7 +228,7 @@ async def connect_azure(request: Request):
             PROVIDER_AUTH_STATE["provider"] = "azure"
             PROVIDER_AUTH_STATE["authenticated"] = True
             PROVIDER_AUTH_STATE["subscription_id"] = data.get("subscription_id")
-            PROVIDER_AUTH_STATE["last_sync"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            PROVIDER_AUTH_STATE["last_sync"] = datetime.datetime.now(datetime.UTC).isoformat()
 
             return {"status": "success", "message": "Azure Cloud Connected Successfully!"}
         raise Exception("Failed to write to .env file")
@@ -358,8 +361,6 @@ def _validate_cloud_credentials(provider: str, credentials: dict[str, Any]) -> d
             try:
                 import json
 
-                from google.oauth2 import service_account as sa
-
                 if credentials.get("service_account_json"):
                     try:
                         json.loads(credentials["service_account_json"])
@@ -398,7 +399,7 @@ def _validate_cloud_credentials(provider: str, credentials: dict[str, Any]) -> d
     except Exception as e:
         return {"valid": False, "message": f"Validation error: {e!s}", "details": ""}
 
-@router.post("/api/settings/connect-cloud")
+@router.post("/api/settings/connect-cloud", dependencies=[Depends(require_mutation_auth)])
 async def connect_cloud(request: Request):
     """Connect to cloud provider with credential validation."""
     try:
@@ -487,7 +488,7 @@ async def connect_cloud(request: Request):
             if provider == "gcp"
             else None
         )
-        PROVIDER_AUTH_STATE["last_sync"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        PROVIDER_AUTH_STATE["last_sync"] = datetime.datetime.now(datetime.UTC).isoformat()
 
         return jsonify(
             {
@@ -609,7 +610,7 @@ async def credentials_status(request: Request):
         )
 
 
-@router.post("/api/settings/security")
+@router.post("/api/settings/security", dependencies=[Depends(require_mutation_auth)])
 async def update_security_settings(request: Request):
     """Update security and remediation settings."""
     try:
@@ -640,12 +641,17 @@ async def update_security_settings(request: Request):
                 },
             )
         
-        # Update .env file
-        try:
+        # Update .env file — offload the blocking file I/O to a thread so the
+        # event loop is not stalled (same pattern as sync_settings).
+        def _write_security_env():
             set_key(ENV_PATH, "DRY_RUN_MODE", "true" if dry_run_mode else "false")
             set_key(ENV_PATH, "ENABLE_REMEDIATION", "true" if enable_remediation else "false")
             set_key(ENV_PATH, "ENABLE_ORCHESTRATION", "true" if enable_orchestration else "false")
-            
+            load_dotenv(ENV_PATH, override=True)
+
+        try:
+            await asyncio.to_thread(_write_security_env)
+
             # Update environment variables for current process
             os.environ["DRY_RUN_MODE"] = "true" if dry_run_mode else "false"
             os.environ["ENABLE_REMEDIATION"] = "true" if enable_remediation else "false"
@@ -692,20 +698,3 @@ async def update_security_settings(request: Request):
         )
 
 
-# ─── Frontend Alias Routes ─────────────────────────────────────────────────────
-# These aliases bridge URL mismatches used by the frontend JS files.
-
-@router.get("/api/credentials/status")
-async def credentials_status_alias(request: Request):
-    """Alias: '/api/credentials/status' → canonical '/api/settings/credentials/status'.
-    Used by ui-interactions.js on initialization.
-    """
-    return await credentials_status(request)
-
-
-@router.post("/api/settings/save")
-async def settings_save_alias(request: Request):
-    """Alias: '/api/settings/save' → canonical '/api/settings/update'.
-    Used by performance-utils.js for debounced settings persistence.
-    """
-    return await update_settings(request)

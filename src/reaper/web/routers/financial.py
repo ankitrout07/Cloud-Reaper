@@ -7,17 +7,15 @@ from fastapi.responses import JSONResponse
 
 from reaper.collectors.providers.azure_collector import get_azure_collector
 from reaper.utils.error_handler import get_logger
-from reaper.web.app_async import is_first_run as app_is_first_run, settings_state
+from reaper.web.app_async import is_first_run as app_is_first_run
+from reaper.web.app_async import settings_state
+from reaper.web.compat import jsonify
+
 
 def is_first_run():
     return app_is_first_run()
 
 
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
 
 logger = get_logger(__name__)
 

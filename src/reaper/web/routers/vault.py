@@ -21,16 +21,9 @@ from reaper.security.vault_crypto import (
     hash_passcode,
     verify_passcode,
 )
-from reaper.services.credential_service import get_credential_service
 from reaper.utils.error_handler import get_logger
 from reaper.web.app_async import VAULT_UNLOCK_TTL_SEC
-
-
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
+from reaper.web.compat import jsonify
 
 logger = get_logger(__name__)
 
@@ -424,12 +417,3 @@ def _unlock_vault_session(request: Request, passcode: str, settings: VaultSettin
     return True
 
 
-# ─── Frontend Alias Routes ─────────────────────────────────────────────────────
-
-@router.post("/api/vault/config")
-async def vault_config_alias(request: Request):
-    """Alias: '/api/vault/config' → canonical '/api/vault/setup'.
-    Used by performance-utils.js to persist vault configuration.
-    The payload shape is identical to the setup endpoint.
-    """
-    return await vault_setup(request)

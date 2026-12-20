@@ -10,11 +10,11 @@ import threading
 import time
 from functools import wraps
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -24,6 +24,8 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from reaper.services.credential_service import get_credential_service
 from reaper.utils.error_handler import get_logger
+from reaper.web.compat import jsonify
+from reaper.web.deps import require_mutation_auth
 
 logger = get_logger(__name__)
 
@@ -31,9 +33,6 @@ logger = get_logger(__name__)
 try:
     from reaper.integrations.go_websocket import (
         GoWebSocketBatcher,
-        emit_cost_alert,
-        emit_metric_update,
-        emit_resource_update,
         get_websocket_batcher,
     )
 
@@ -45,12 +44,7 @@ except ImportError:
 try:
     from reaper.integrations.go_ratelimiter import (
         GoRateLimiter,
-        allow_ai_request,
-        allow_aws_request,
-        allow_azure_request,
-        allow_gcp_request,
         get_rate_limiter,
-        wait_for_rate_limit,
     )
 
     GO_RATELIMITER_AVAILABLE = True
@@ -61,7 +55,7 @@ try:
     from weasyprint import HTML
 except Exception as e:
     HTML = None
-    print(f"[*] WeasyPrint could not be loaded: {e}")
+    logger.info(f"[*] WeasyPrint could not be loaded: {e}")
 
 from reaper.collectors.prices.catalog import (
     CatalogQueryParams,
@@ -85,6 +79,7 @@ from reaper.engine.core.cost_reporter import AutomatedCostReporter
 from reaper.engine.core.logic import RightSizer
 from reaper.engine.models.resources import (
     ActionLog,
+    AppSetting,
     BusinessMetric,
     CloudConnection,
     SessionLocal,
@@ -162,11 +157,11 @@ class RateLimiter:
         if self.use_go_backend:
             try:
                 # Don't initialize immediately, will be done lazily
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Using Go backend for enhanced performance (key: {limiter_key})"
                 )
             except Exception as e:
-                print(f"[Go Rate Limiter] Failed to initialize Go backend: {e}")
+                logger.info(f"[Go Rate Limiter] Failed to initialize Go backend: {e}")
                 self.use_go_backend = False
                 self.go_limiter = None
 
@@ -195,18 +190,18 @@ class RateLimiter:
                 allowed = await self.go_limiter.allow(self.limiter_key)
                 if allowed:
                     return True
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Request blocked by rate limiter (key: {self.limiter_key})"
                 )
                 return False
             except (ConnectionError, TimeoutError) as e:
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Connection error checking rate limit: {e}, falling back to Python"
                 )
             except (ImportError, AttributeError) as e:
-                print(f"[Go Rate Limiter] Go backend not available: {e}, falling back to Python")
+                logger.info(f"[Go Rate Limiter] Go backend not available: {e}, falling back to Python")
             except Exception as e:
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Unexpected error checking rate limit: {e}, falling back to Python"
                 )
 
@@ -226,13 +221,13 @@ class RateLimiter:
                     await asyncio.sleep(wait_duration / 1000.0)  # Convert ms to seconds
                 return
             except (ConnectionError, TimeoutError) as e:
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Connection error waiting for rate limit: {e}, falling back to Python"
                 )
             except (ImportError, AttributeError) as e:
-                print(f"[Go Rate Limiter] Go backend not available: {e}, falling back to Python")
+                logger.info(f"[Go Rate Limiter] Go backend not available: {e}, falling back to Python")
             except Exception as e:
-                print(
+                logger.info(
                     f"[Go Rate Limiter] Unexpected error waiting for rate limit: {e}, falling back to Python"
                 )
 
@@ -272,6 +267,7 @@ class WebSocketBatcher:
         self.batches = {}  # event_name -> list of messages
         self.timers = {}  # event_name -> timer handle
         self.lock = asyncio.Lock()
+        self._flush_tasks: set[asyncio.Task] = set()
 
         # Try to use Go backend if available and enabled
         self.use_go_backend = use_go_backend and GO_WEBSOCKET_AVAILABLE
@@ -283,13 +279,13 @@ class WebSocketBatcher:
                 os.getenv("GO_WEBSOCKET_HOST", "localhost")
                 int(os.getenv("GO_WEBSOCKET_PORT", "7072"))
                 # Don't initialize immediately, will be done lazily
-                print("[Go WebSocket Batcher] Using Go backend for enhanced performance")
+                logger.info("[Go WebSocket Batcher] Using Go backend for enhanced performance")
             except (ValueError, TypeError) as e:
-                print(f"[Go WebSocket Batcher] Invalid configuration: {e}, falling back to Python")
+                logger.info(f"[Go WebSocket Batcher] Invalid configuration: {e}, falling back to Python")
                 self.use_go_backend = False
                 self.go_batcher = None
             except Exception as e:
-                print(
+                logger.info(
                     f"[Go WebSocket Batcher] Unexpected error initializing: {e}, falling back to Python"
                 )
                 self.use_go_backend = False
@@ -306,17 +302,17 @@ class WebSocketBatcher:
                 success = await self.go_batcher.emit(event, data, room)
                 if success:
                     return  # Successfully sent to Go backend
-                print(
+                logger.info(
                     "[Go WebSocket Batcher] Failed to emit via Go backend, falling back to Python"
                 )
             except (ConnectionError, TimeoutError) as e:
-                print(f"[Go WebSocket Batcher] Connection error: {e}, falling back to Python")
+                logger.info(f"[Go WebSocket Batcher] Connection error: {e}, falling back to Python")
             except (ImportError, AttributeError) as e:
-                print(
+                logger.info(
                     f"[Go WebSocket Batcher] Go backend not available: {e}, falling back to Python"
                 )
             except Exception as e:
-                print(f"[Go WebSocket Batcher] Unexpected error: {e}, falling back to Python")
+                logger.info(f"[Go WebSocket Batcher] Unexpected error: {e}, falling back to Python")
 
         # Fall back to Python implementation
         async with self.lock:
@@ -330,7 +326,24 @@ class WebSocketBatcher:
                 await self._flush_batch(event, room)
             # Set timer to flush batch after interval
             elif event not in self.timers or self.timers[event].cancelled():
-                self.timers[event] = asyncio.create_task(self._schedule_flush(event, room))
+                self.timers[event] = self._track_task(
+                    asyncio.create_task(self._schedule_flush(event, room))
+                )
+
+    def _track_task(self, task: asyncio.Task) -> asyncio.Task:
+        """Keep a strong reference to background flush tasks so they are not
+        garbage-collected mid-flight and can be cancelled on shutdown."""
+        self._flush_tasks.add(task)
+        task.add_done_callback(self._flush_tasks.discard)
+        return task
+
+    async def aclose(self) -> None:
+        """Cancel pending flush timers and flush remaining batches."""
+        for task in list(self._flush_tasks):
+            task.cancel()
+        self._flush_tasks.clear()
+        with contextlib.suppress(Exception):
+            await self.flush_all()
 
     async def _schedule_flush(self, event: str, room: str | None = None):
         """Schedule batch flush after interval."""
@@ -358,7 +371,7 @@ class WebSocketBatcher:
                     f"{event}_batch", {"messages": messages, "count": len(messages)}, room=room
                 )
             except Exception as e:
-                print(f"[!] WebSocket batch emit error for {event}: {e}")
+                logger.warning("[!] WebSocket batch emit error for %s: %s", event, e)
 
     async def flush_all(self):
         """Flush all pending batches immediately."""
@@ -379,12 +392,6 @@ ws_batcher = WebSocketBatcher(sio, batch_interval_ms=150, max_batch_size=30, use
 
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from starlette.requests import Request as StarletteRequest
-
-
-def jsonify(*args, **kwargs):
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
 
 
 def redirect(url: str):
@@ -410,21 +417,22 @@ def render_template_string(template_name: str, **kwargs) -> str:
     return template.render(**kwargs)
 
 
-def send_from_directory(directory: str, filename: str, **kwargs):
-    base = Path(directory).resolve()
-    target = (base / filename).resolve()
-    if not str(target).startswith(str(base)) or not target.is_file():
-        return JSONResponse(status_code=404, content={"detail": "Not found"})
-    media_type = kwargs.get("media_type") or kwargs.get("mimetype")
-    return FileResponse(str(target), media_type=media_type)
-
-
 app.mount("/static", StaticFiles(directory=str(_web_dir / "static")), name="static")
+
+# CORS: credentials-enabled wildcard origins are invalid and unsafe, so the
+# default is an explicit loopback allow-list.  Override with CORS_ORIGINS
+# (comma-separated); set CORS_ORIGINS="*" only for deployments that do not
+# use credentialed requests.
+_cors_origins_raw = os.getenv(
+    "CORS_ORIGINS", "http://localhost:5001,http://127.0.0.1:5001"
+)
+_cors_origins = [o.strip() for o in _cors_origins_raw.split(",") if o.strip()]
+_cors_allow_all = "*" in _cors_origins
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if _cors_allow_all else _cors_origins,
+    allow_credentials=not _cors_allow_all,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -542,25 +550,25 @@ async def background_metrics_worker():
                     backoff_time = SOCKET_METRICS_INTERVAL_SEC
             except (ConnectionError, TimeoutError) as e:
                 error_count += 1
-                print(f"[!] Metrics Worker Connection Error ({error_count}/{max_errors}): {e}")
+                logger.info(f"[!] Metrics Worker Connection Error ({error_count}/{max_errors}): {e}")
                 # Exponential backoff for consecutive errors
                 if error_count >= max_errors:
                     backoff_time = min(backoff_time * 2, max_backoff)
-                    print(
+                    logger.info(
                         f"[!] Too many consecutive connection errors, backing off for {backoff_time} seconds"
                     )
                     error_count = 0
             except (ValueError, TypeError) as e:
                 error_count += 1
-                print(f"[!] Metrics Worker Data Error ({error_count}/{max_errors}): {e}")
+                logger.info(f"[!] Metrics Worker Data Error ({error_count}/{max_errors}): {e}")
                 # Data errors don't need backoff, just skip this iteration
             except Exception as e:
                 error_count += 1
-                print(f"[!] Metrics Worker Unexpected Error ({error_count}/{max_errors}): {e}")
+                logger.info(f"[!] Metrics Worker Unexpected Error ({error_count}/{max_errors}): {e}")
                 # Exponential backoff for consecutive errors
                 if error_count >= max_errors:
                     backoff_time = min(backoff_time * 2, max_backoff)
-                    print(
+                    logger.info(
                         f"[!] Too many consecutive errors, backing off for {backoff_time} seconds"
                     )
                     error_count = 0
@@ -571,15 +579,15 @@ async def background_metrics_worker():
                     # Use batched WebSocket emission for better performance
                     await ws_batcher.emit("metric_update", {"time": now, "value": cpu_usage})
                 except (ConnectionError, TimeoutError) as e:
-                    print(f"[!] Metrics emit connection error: {e}")
+                    logger.info(f"[!] Metrics emit connection error: {e}")
                 except Exception as e:
-                    print(f"[!] Metrics emit error: {e}")
+                    logger.info(f"[!] Metrics emit error: {e}")
 
         except asyncio.CancelledError:
-            print("[!] Metrics worker cancelled")
+            logger.info("[!] Metrics worker cancelled")
             raise  # Re-raise to allow proper cleanup
         except Exception as e:
-            print(f"[!] Critical error in metrics worker: {e}")
+            logger.info(f"[!] Critical error in metrics worker: {e}")
             # Prevent rapid crash loops by sleeping longer on critical errors
             backoff_time = min(backoff_time * 2, max_backoff)
             await asyncio.sleep(backoff_time)
@@ -606,6 +614,82 @@ settings_state = {
 }
 
 ENV_PATH = str(_repo_root() / ".env")
+
+# ---------------------------------------------------------------------------
+# Durable settings persistence
+# ---------------------------------------------------------------------------
+# settings_state used to live only in memory, so every restart wiped currency,
+# idle strategy, subscriptions, tags, webhook URLs and budget thresholds.
+# The whole dict is now mirrored into the app_settings table (single JSON row)
+# via persist_settings_state(); _load_persisted_settings() runs once at import.
+_SETTINGS_ROW_KEY = "ui_settings"
+_SETTINGS_DEFAULTS = {
+    "currency": "USD",
+    "idle_strategy": "aggressive",
+    "selected_subscriptions": [],
+    "scheduled_sleep": {"enabled": False, "stop_time": "20:00", "start_time": "08:00"},
+    "mandatory_tags": ["owner", "project"],
+    "webhook_url": "",
+    "discord_webhook_url": "",
+    "slack_webhook_url": "",
+    "budget_threshold": 1000.0,
+    "auto_flag_compliance": True,
+}
+
+
+def _load_persisted_settings() -> None:
+    """Merge the persisted settings row into settings_state (defaults win for
+    missing keys).  Runs once at module import, after init_db()."""
+    try:
+
+        def _read():
+            db = SessionLocal()
+            try:
+                row = db.get(AppSetting, _SETTINGS_ROW_KEY)
+                return row.value if row else None
+            finally:
+                db.close()
+
+        saved = _read()
+        if isinstance(saved, dict):
+            merged = dict(_SETTINGS_DEFAULTS)
+            merged.update(saved)
+            settings_state.clear()
+            settings_state.update(merged)
+            logger.info("Loaded persisted UI settings (%d keys)", len(saved))
+    except Exception as exc:
+        logger.warning("Could not load persisted settings, using defaults: %s", exc)
+
+
+def persist_settings_state() -> None:
+    """Synchronous best-effort write of settings_state to app_settings.
+
+    Called from the (synchronous) settings handlers; a local SQLite upsert is
+    fast enough not to need a thread offload.
+    """
+    try:
+
+        def _write():
+            db = SessionLocal()
+            try:
+                row = db.get(AppSetting, _SETTINGS_ROW_KEY)
+                if row is None:
+                    row = AppSetting(key=_SETTINGS_ROW_KEY, value={})
+                    db.add(row)
+                row.value = dict(settings_state)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        _write()
+    except Exception as exc:
+        logger.warning("Could not persist settings_state: %s", exc)
+
+
+_load_persisted_settings()
 
 
 def _run_collector(method_name: str, *args, **kwargs) -> Any:
@@ -637,6 +721,7 @@ async def _app_lifespan(_app: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await metrics_task
         await background_manager.stop()
+        await ws_batcher.aclose()
         await http_client.aclose()
         await go_bridge.close_bridge_client()
 
@@ -646,16 +731,18 @@ app.router.lifespan_context = _app_lifespan
 
 @app.get("/favicon.ico")
 async def favicon_ico(request: Request):
-    return send_from_directory(
-        str(_web_dir / "static" / "assets"), "favicon.ico", mimetype="image/x-icon"
-    )
+    target = _web_dir / "static" / "assets" / "favicon.ico"
+    if not target.is_file():
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    return FileResponse(str(target), media_type="image/x-icon")
 
 
 @app.get("/favicon.png")
 async def favicon_png(request: Request):
-    return send_from_directory(
-        str(_web_dir / "static" / "assets"), "favicon.png", mimetype="image/png"
-    )
+    target = _web_dir / "static" / "assets" / "favicon.png"
+    if not target.is_file():
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    return FileResponse(str(target), media_type="image/png")
 
 
 async def _get_cached_user_info(request: Request) -> tuple[str, str]:
@@ -764,7 +851,7 @@ async def settings(request: Request):
 
 
 
-@app.get("/api/context/switch")
+@app.get("/api/context/switch", dependencies=[Depends(require_mutation_auth)])
 async def switch_context(request: Request):
     provider = (request.query_params.get("provider") or "").lower()
     if provider not in {"aws", "azure", "gcp", "k8s"}:
@@ -956,7 +1043,7 @@ async def get_dashboard_metrics(request: Request):
                     "telemetry_stream": [],
                 }
             except Exception as e:
-                print(f"[!] Error fetching real metrics: {e}")
+                logger.info(f"[!] Error fetching real metrics: {e}")
                 return {
                     "status": "error",
                     "message": str(e),
@@ -1050,7 +1137,7 @@ async def api_architect_estimate(request: Request):
     try:
         # Both calls are synchronous (blocking HTTP + CPU work) — offload to thread pool
         def _run_estimate():
-            bp = architect_manager.generate_blueprint(
+            bp = architect_manager.generate_bluelogger.info(
                 user_prompt, provider, model_provider=model_provider
             )
             return resolve_component_costs(bp, provider, region)
@@ -1152,7 +1239,7 @@ async def dashboard(request: Request):
 
 
 @app.get("/api/dashboard/finops-charts")
-async def api_dashboard_finops_charts(request: Request, resource_group: Optional[str] = None):
+async def api_dashboard_finops_charts(request: Request, resource_group: str | None = None):
     """HTTP snapshot for heavier FinOps charts (refreshed periodically from the client)."""
     if is_first_run():
         return JSONResponse(status_code=200, content={"status": "unconfigured", "charts": None})
@@ -1241,7 +1328,7 @@ def cache_response(max_age=300):
 
 @app.get("/api/auth/status")
 @cache_response(max_age=60)  # Cache for 1 minute
-def auth_status():
+def auth_status_compat():
     return check_azure_status()
 
 
@@ -1897,7 +1984,7 @@ async def resource_inventory_page(request: Request):
 
 @sio.on("connect")
 async def handle_connect(sid, environ):
-    print("[+] Client Connected to Cloud-Reaper Engine")
+    logger.info("[+] Client Connected to Cloud-Reaper Engine")
 
 
 @sio.on("start_log_stream")

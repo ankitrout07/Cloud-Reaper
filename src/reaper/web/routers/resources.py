@@ -6,24 +6,23 @@ import datetime
 import io
 import json as json_module
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import func, select
 
 # AzureCollector is imported lazily inside the routes that still need it
 # (reap, search, etc.) so that the SDK credential flow does not run at import time.
 from reaper.utils.error_handler import get_logger
-
-
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
+from reaper.web.compat import jsonify
+from reaper.web.deps import require_mutation_auth
 
 logger = get_logger(__name__)
 
 router = APIRouter(tags=["resources"])
+
+# Track in-flight background scans so they are not garbage-collected and so
+# completion/failure can be reported (RUF006 — no dangling create_task).
+_scan_tasks: set[asyncio.Task] = set()
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +80,12 @@ _RESOURCE_TYPE_TO_CATEGORY: dict[str, str] = {
     "microsoft.recoveryservices/vaults": "other_resources",
 }
 
+# Reverse map: UI category → set of resource_type values stored in
+# CloudResource.resource_type.  Used to push category filters into SQL.
+_CATEGORY_TO_TYPES: dict[str, set[str]] = {}
+for _rtype, _cat in _RESOURCE_TYPE_TO_CATEGORY.items():
+    _CATEGORY_TO_TYPES.setdefault(_cat, set()).add(_rtype)
+
 _EMPTY_INVENTORY = {
     "virtual_machines": [],
     "disks": [],
@@ -115,7 +120,8 @@ async def _read_inventory_from_db(
     - Minimizes memory allocations
     """
     import copy
-    from reaper.engine.models.resources import CloudResource, AsyncSessionLocal, SessionLocal
+
+    from reaper.engine.models.resources import CloudResource, SessionLocal
 
     inventory: dict[str, list | dict] = copy.deepcopy(_EMPTY_INVENTORY)
     inventory["summary"] = {
@@ -138,8 +144,18 @@ async def _read_inventory_from_db(
         max_ts: datetime.datetime | None = None
         with SessionLocal() as db_session:
             # ── CloudResource rows (written by the Go engine) ──────────────
-            # Use limit to prevent loading too many rows at once for pagination
+            # Push the category filter into SQL as a resource_type IN (...) so
+            # the ix_resources_lookup index is used instead of scanning every
+            # provider's rows.  Status/text filters stay in Python because they
+            # live inside the cost_attributes JSON blob.
             stmt = select(CloudResource).order_by(CloudResource.last_scanned.desc())
+            if category_filter:
+                allowed_types = _CATEGORY_TO_TYPES.get(category_filter)
+                if allowed_types is not None:
+                    stmt = stmt.where(CloudResource.resource_type.in_(allowed_types))
+                else:
+                    # Unknown category can never match — short-circuit.
+                    return [], None
             results = db_session.execute(stmt).scalars().all()
             
             # Pre-allocate list size for better performance
@@ -149,7 +165,12 @@ async def _read_inventory_from_db(
                 # last_scanned watermark
                 if cr.last_scanned and (max_ts is None or cr.last_scanned > max_ts):
                     max_ts = cr.last_scanned
-                
+
+                # Dismissed resources are hidden from the inventory until the
+                # next scan rewrites their cost_attributes.
+                if attrs.get("dismissed"):
+                    continue
+
                 # Extract category once to avoid repeated dict lookups
                 resource_type_lower = cr.resource_type.lower()
                 category = _RESOURCE_TYPE_TO_CATEGORY.get(resource_type_lower, "other_resources")
@@ -258,7 +279,7 @@ async def get_resource_inventory(request: Request):
         ts = (
             last_scanned.isoformat()
             if last_scanned
-            else datetime.datetime.now(datetime.timezone.utc).isoformat()
+            else datetime.datetime.now(datetime.UTC).isoformat()
         )
 
         if stream_response:
@@ -338,8 +359,10 @@ async def trigger_scan(request: Request):
         # Fall back to the active cloud connection stored in the DB
         if not subscription_id:
             try:
-                from reaper.engine.models.resources import SessionLocal
-                from reaper.engine.models.resources import CloudConnection  # type: ignore[attr-defined]
+                from reaper.engine.models.resources import (
+                    CloudConnection,  # type: ignore[attr-defined]
+                    SessionLocal,
+                )
                 with SessionLocal() as sess:
                     conn = sess.execute(
                         select(CloudConnection).where(
@@ -369,17 +392,53 @@ async def trigger_scan(request: Request):
         from reaper.integrations.go_bridge import scan as go_scan
 
         async def _run_scan():
-            result = await go_scan(subscription_id, provider)
-            if result:
-                logger.info(
-                    "[scan] Go engine completed: %d resources",
-                    result.get("db_stats", {}).get("ResourceCount", 0),
-                )
-            else:
-                logger.warning("[scan] Go engine returned no result")
+            try:
+                result = await go_scan(subscription_id, provider)
+                if result:
+                    logger.info(
+                        "[scan] Go engine completed: %d resources",
+                        result.get("db_stats", {}).get("ResourceCount", 0),
+                    )
+                    try:
+                        from reaper.web.app_async import ws_batcher
+
+                        await ws_batcher.emit(
+                            "resource_scan_status",
+                            {
+                                "status": "completed",
+                                "provider": provider,
+                                "resources": result.get("db_stats", {}).get("ResourceCount", 0),
+                            },
+                        )
+                    except Exception as ws_exc:
+                        logger.debug("scan status websocket emit failed: %s", ws_exc)
+                else:
+                    logger.warning("[scan] Go engine returned no result")
+                    try:
+                        from reaper.web.app_async import ws_batcher
+
+                        await ws_batcher.emit(
+                            "resource_scan_status",
+                            {"status": "failed", "provider": provider, "message": "Go engine returned no result"},
+                        )
+                    except Exception:
+                        pass
+            except Exception:
+                logger.exception("[scan] background scan failed")
+                try:
+                    from reaper.web.app_async import ws_batcher
+
+                    await ws_batcher.emit(
+                        "resource_scan_status",
+                        {"status": "failed", "provider": provider, "message": "Scan failed — see server logs"},
+                    )
+                except Exception:
+                    pass
 
         # Fire-and-forget — the client can poll /api/resources/inventory for updates
-        asyncio.create_task(_run_scan())
+        task = asyncio.create_task(_run_scan())
+        _scan_tasks.add(task)
+        task.add_done_callback(_scan_tasks.discard)
 
         return jsonify({
             "status": "accepted",
@@ -425,7 +484,7 @@ async def get_resource_inventory_summary(request: Request):
 
         total, type_rows, last_ts = await asyncio.to_thread(_sync_summary)
 
-        type_counts: dict[str, int] = {t: c for t, c in type_rows}
+        type_counts: dict[str, int] = dict(type_rows)
         by_category: dict[str, int] = {}
         for rt, count in type_counts.items():
             cat = _RESOURCE_TYPE_TO_CATEGORY.get(rt.lower(), "other")
@@ -467,38 +526,80 @@ async def search_resources(request: Request):
         category_filter = request.query_params.get("category", "").strip().lower()
         status_filter = request.query_params.get("status", "").strip()
 
-        def _fetch_resources():
-            from reaper.collectors.providers.azure_collector import get_azure_collector
-            c = get_azure_collector()
-            return c.get_all_resources_via_resource_graph()
+        def _matches_filters():
+            """WHERE conditions shared by the count and page queries."""
+            from reaper.engine.models.resources import CloudResource
 
-        all_resources = await asyncio.to_thread(_fetch_resources)
+            conditions = []
+            if category_filter:
+                allowed_types = _CATEGORY_TO_TYPES.get(category_filter)
+                if allowed_types is None:
+                    return None  # unknown category → no rows
+                conditions.append(CloudResource.resource_type.in_(allowed_types))
+            like = f"%{q}%"
+            name_expr = CloudResource.cost_attributes["name"].as_string()
+            conditions.append(
+                name_expr.ilike(like)
+                | CloudResource.resource_type.ilike(like)
+                | CloudResource.id.ilike(like)
+                | CloudResource.region.ilike(like)
+            )
+            if status_filter:
+                conditions.append(
+                    CloudResource.cost_attributes["status"].as_string() == status_filter
+                )
+            return conditions
 
-        results = [
-            {
-                "id": r.get("id", ""),
-                "name": r.get("name", ""),
-                "type": r.get("type", ""),
-                "location": r.get("location", ""),
-                "resource_group": r.get("resourceGroup", ""),
-                "tags": r.get("tags") or {},
-                "kind": r.get("kind", ""),
-            }
-            for r in all_resources
-            if q in str(r.get("name", "")).lower() or q in str(r.get("type", "")).lower()
-        ]
+        def _search_db() -> tuple[list, int]:
+            """Query the CloudResource snapshot instead of calling the live
+            Azure Resource Graph on every keystroke."""
+            from reaper.engine.models.resources import CloudResource, SessionLocal
 
-        if category_filter:
-            from reaper.collectors.providers.azure_collector import AzureCollector as _AC
+            conditions = _matches_filters()
+            if conditions is None:
+                return [], 0
+            with SessionLocal() as sess:
+                base = select(CloudResource).where(*conditions)
+                total = (
+                    sess.execute(select(func.count()).select_from(base.subquery()))
+                    .scalar_one()
+                    or 0
+                )
+                rows = (
+                    sess.execute(
+                        base.order_by(CloudResource.last_scanned.desc())
+                        .offset((page - 1) * page_size)
+                        .limit(page_size)
+                    )
+                    .scalars()
+                    .all()
+                )
+            return rows, total
 
-            _type_to_cat = _AC._COST_FALLBACK  # borrow the type map keys for category matching
-            results = [r for r in results if category_filter in r.get("type", "").lower()]
-        if status_filter:
-            results = [r for r in results if r.get("status", "") == status_filter]
+        rows, total = await asyncio.to_thread(_search_db)
 
-        total = len(results)
-        start = (page - 1) * page_size
-        paginated = results[start : start + page_size]
+        results = []
+        for cr in rows:
+            attrs = cr.cost_attributes or {}
+            if attrs.get("dismissed"):
+                continue
+            results.append(
+                {
+                    "id": cr.id,
+                    "name": attrs.get("name") or cr.id.split("/")[-1],
+                    "type": attrs.get("type") or cr.resource_type,
+                    "location": cr.region,
+                    "resource_group": attrs.get("resource_group", ""),
+                    "tags": attrs.get("tags") or {},
+                    "kind": attrs.get("kind", ""),
+                    "status": attrs.get("status", ""),
+                    "category": _RESOURCE_TYPE_TO_CATEGORY.get(
+                        cr.resource_type.lower(), "other_resources"
+                    ),
+                }
+            )
+
+        paginated = results
 
         return jsonify(
             {
@@ -515,7 +616,46 @@ async def search_resources(request: Request):
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
+def _persist_dismissal(resource_id: str, reason: str) -> bool:
+    """Mark a CloudResource as dismissed in cost_attributes and write an
+    ActionLog audit entry.  Returns False when the resource is unknown."""
+    from reaper.engine.models.resources import ActionLog, CloudResource, SessionLocal
+
+    with SessionLocal() as sess:
+        cr = sess.get(CloudResource, resource_id)
+        if cr is None:
+            return False
+        attrs = dict(cr.cost_attributes or {})
+        attrs["dismissed"] = True
+        attrs["dismiss_reason"] = reason
+        attrs["can_dismiss"] = False
+        cr.cost_attributes = attrs  # new dict → SQLAlchemy tracks the change
+
+        # ActionLog.resource_id is a FK into legacy_resources, which only holds
+        # Python-side rows — write NULL and keep the real ID inside details.
+        try:
+            sess.add(
+                ActionLog(
+                    resource_id=None,
+                    action_type="DISMISS",
+                    status="SUCCESS",
+                    details=json_module.dumps(
+                        {"resource_id": resource_id, "reason": reason}
+                    ),
+                )
+            )
+        except Exception as exc:  # audit log is best-effort; dismissal still counts
+            logger.warning("dismiss audit log write failed for %s: %s", resource_id, exc)
+        return True
+
+
 async def _dismiss_resource_payload(resource_id: str, reason: str):
+    found = await asyncio.to_thread(_persist_dismissal, resource_id, reason)
+    if not found:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "error", "message": f"Resource {resource_id} not found"},
+        )
     return jsonify(
         {
             "status": "success",
@@ -527,7 +667,7 @@ async def _dismiss_resource_payload(resource_id: str, reason: str):
     )
 
 
-@router.post("/api/resources/dismiss")
+@router.post("/api/resources/dismiss", dependencies=[Depends(require_mutation_auth)])
 async def dismiss_resource_by_body(request: Request):
     """Dismiss using JSON body so Azure resource IDs (with slashes) route correctly."""
     try:
@@ -546,7 +686,7 @@ async def dismiss_resource_by_body(request: Request):
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
-@router.post("/api/resources/{resource_id}/dismiss")
+@router.post("/api/resources/{resource_id}/dismiss", dependencies=[Depends(require_mutation_auth)])
 async def dismiss_resource(request: Request, resource_id: str):
     """Mark a resource for dismissal/cleanup (legacy path for IDs without slashes).
 
@@ -586,7 +726,7 @@ async def export_resources_csv(request: Request):
             # Write header
             writer.writerow([
                 "id", "name", "resource_type", "region", "provider",
-                "last_scanned", "category"
+                "status", "last_scanned", "category"
             ])
             yield output.getvalue()
             output.seek(0)
@@ -598,11 +738,10 @@ async def export_resources_csv(request: Request):
                 with SessionLocal() as sess:
                     query = select(CloudResource).order_by(CloudResource.last_scanned.desc())
                     if category_filter:
-                        # Filter by resource type (would need to map category to types)
-                        pass
-                    if status_filter:
-                        # Add status filtering logic if needed
-                        pass
+                        allowed_types = _CATEGORY_TO_TYPES.get(category_filter)
+                        if allowed_types is None:
+                            return []
+                        query = query.where(CloudResource.resource_type.in_(allowed_types))
                     query = query.offset(offset).limit(limit)
                     return sess.execute(query).scalars().all()
 
@@ -615,15 +754,23 @@ async def export_resources_csv(request: Request):
                     break
 
                 for resource in batch:
+                    attrs = resource.cost_attributes or {}
+                    if attrs.get("dismissed"):
+                        continue
+                    row_status = attrs.get("status", "")
+                    if status_filter and row_status != status_filter:
+                        continue
+
                     # Determine category
                     cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other")
 
                     writer.writerow([
                         resource.id,
-                        resource.cost_attributes.get("name", ""),
+                        attrs.get("name", ""),
                         resource.resource_type,
                         resource.region,
                         resource.provider,
+                        row_status,
                         resource.last_scanned.isoformat() if resource.last_scanned else "",
                         cat
                     ])
@@ -668,9 +815,10 @@ async def export_resources_json(request: Request):
                 with SessionLocal() as sess:
                     query = select(CloudResource).order_by(CloudResource.last_scanned.desc())
                     if category_filter:
-                        pass
-                    if status_filter:
-                        pass
+                        allowed_types = _CATEGORY_TO_TYPES.get(category_filter)
+                        if allowed_types is None:
+                            return []
+                        query = query.where(CloudResource.resource_type.in_(allowed_types))
                     query = query.offset(offset).limit(limit)
                     return sess.execute(query).scalars().all()
 
@@ -683,16 +831,23 @@ async def export_resources_json(request: Request):
                     break
 
                 for resource in batch:
+                    attrs = resource.cost_attributes or {}
+                    if attrs.get("dismissed"):
+                        continue
+                    if status_filter and attrs.get("status", "") != status_filter:
+                        continue
+
                     cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other")
                     resource_dict = {
                         "id": resource.id,
-                        "name": resource.cost_attributes.get("name", ""),
+                        "name": attrs.get("name", ""),
                         "resource_type": resource.resource_type,
                         "region": resource.region,
                         "provider": resource.provider,
+                        "status": attrs.get("status", ""),
                         "last_scanned": resource.last_scanned.isoformat() if resource.last_scanned else None,
                         "category": cat,
-                        "cost_attributes": resource.cost_attributes,
+                        "cost_attributes": attrs,
                     }
                     yield json_module.dumps(resource_dict) + "\n"
 

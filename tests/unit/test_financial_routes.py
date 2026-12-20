@@ -48,7 +48,7 @@ class FinancialRoutesTestCase(unittest.TestCase):
 
         payload = {"metric_name": "TEST_USERS", "value": 1500, "unit": "Users"}
 
-        response = self.client.post("/api/finops/business-metrics", json=payload)
+        response = self.client.post("/api/finops/metrics/add", json=payload)
 
         self.assertEqual(response.status_code, 201)
         data = response.json()
@@ -59,7 +59,7 @@ class FinancialRoutesTestCase(unittest.TestCase):
         """Test validation on the business metric creation API."""
         payload = {"metric_name": "", "value": None, "unit": "Users"}
 
-        response = self.client.post("/api/finops/business-metrics", json=payload)
+        response = self.client.post("/api/finops/metrics/add", json=payload)
 
         self.assertEqual(response.status_code, 400)
         data = response.json()

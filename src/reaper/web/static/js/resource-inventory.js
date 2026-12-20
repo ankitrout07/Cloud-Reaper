@@ -192,12 +192,16 @@
                 totalResources  = data.total      || 0;
                 totalPages     = data.total_pages || 1;
 
-                // Show snapshot timestamp badge
+                // Show snapshot timestamp badge — the API returns an ISO-8601
+                // string at the top level (data.timestamp), not a Unix epoch.
                 const tsBadge = document.getElementById('snapshot-timestamp-badge');
-                if (tsBadge && data.data && data.data.timestamp) {
-                    const d = new Date(data.data.timestamp * 1000);
-                    tsBadge.textContent = '🕐 Snapshot: ' + d.toLocaleString();
-                    tsBadge.style.display = 'inline-flex';
+                const tsRaw = data.timestamp || (data.data && data.data.timestamp);
+                if (tsBadge && tsRaw) {
+                    const d = new Date(typeof tsRaw === 'number' ? tsRaw * 1000 : tsRaw);
+                    if (!isNaN(d)) {
+                        tsBadge.textContent = '🕐 Snapshot: ' + d.toLocaleString();
+                        tsBadge.style.display = 'inline-flex';
+                    }
                 }
 
                 updateSummary(resourceInventory.summary);
@@ -413,9 +417,13 @@
         try {
             const response = await fetch('/api/resources/scan', { method: 'POST' });
             const data = await response.json();
-            if (data.status === 'success') {
-                toast('Scan complete! Refreshing inventory…', 'success');
-                setTimeout(() => fetchInventory(1), 800);
+            // The scan endpoint is asynchronous — it returns "accepted" and the
+            // inventory is populated once the Go engine finishes writing to the DB.
+            if (data.status === 'success' || data.status === 'accepted') {
+                toast(data.status === 'accepted'
+                    ? 'Scan started — refresh inventory in 30–60 seconds.'
+                    : 'Scan complete! Refreshing inventory…', 'success');
+                setTimeout(() => fetchInventory(1), data.status === 'accepted' ? 5000 : 800);
             } else {
                 toast('Scan error: ' + (data.message || 'Unknown error'), 'error');
             }
@@ -431,32 +439,21 @@
 
     // ── Export to CSV ────────────────────────────────────────────────────────
     window.exportInventory = function () {
-        if (!resourceInventory) {
-            toast('No inventory data loaded yet. Please click Refresh first.', 'error');
-            return;
-        }
-        const all = flattenResources(resourceInventory);
-        if (all.length === 0) {
-            toast('No resources to export.', 'error');
-            return;
-        }
-        const headers = ['name', 'type', 'category', 'location', 'status', 'estimated_cost', 'id'];
-        const rows = all.map(r =>
-            headers.map(h => {
-                const val = r[h] != null ? String(r[h]) : '';
-                return '"' + val.replace(/"/g, '""') + '"';
-            }).join(',')
-        );
-        const csv = [headers.join(','), ...rows].join('\r\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url  = URL.createObjectURL(blob);
-        const a    = document.createElement('a');
-        a.href     = url;
+        // Server-side export honours the active category/status filters and
+        // covers the full dataset, not just the currently loaded page.
+        const categoryFilter = (document.getElementById('category-filter') || {}).value || 'all';
+        const statusFilter   = (document.getElementById('status-filter')   || {}).value || 'all';
+        const params = new URLSearchParams();
+        if (categoryFilter !== 'all') params.set('category', categoryFilter);
+        if (statusFilter   !== 'all') params.set('status',   statusFilter);
+        const qs = params.toString();
+        const a = document.createElement('a');
+        a.href = '/api/resources/export/csv' + (qs ? '?' + qs : '');
         a.download = 'azure-resource-inventory-' + new Date().toISOString().slice(0, 10) + '.csv';
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        toast('Export started.', 'success');
     };
 
     // ── Search debounce ──────────────────────────────────────────────────────

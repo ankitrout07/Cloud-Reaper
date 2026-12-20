@@ -159,7 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
         '#settings-form',
         (data) => {
             // Save settings via API
-            fetch('/api/settings/save', {
+            fetch('/api/settings/update', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)
@@ -177,7 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
         '#vault-config-form',
         (data) => {
             // Save vault config via API
-            fetch('/api/vault/config', {
+            fetch('/api/vault/setup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)

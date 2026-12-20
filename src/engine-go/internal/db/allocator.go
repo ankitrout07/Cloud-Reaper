@@ -149,6 +149,9 @@ func toDBResources(src []models.Resource) []Resource {
 			IsProtected:   s.IsProtected,
 			IsUnallocated: s.IsUnallocated,
 			LastSeen:      s.LastSeen,
+			Provider:      s.Provider,
+			SKU:           s.SKU,
+			Usage:         s.Usage,
 		}
 	}
 	return dst

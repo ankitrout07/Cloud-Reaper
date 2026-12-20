@@ -3,7 +3,7 @@
 // Global credential check function
 async function checkCredentialsStatus() {
     try {
-        const response = await fetch('/api/credentials/status');
+        const response = await fetch('/api/settings/credentials/status');
         
         if (response.status === 503) {
             const data = await response.json();
@@ -376,7 +376,7 @@ window.updateSimSavings = async () => {
     
     if (hourly) {
         try {
-            const response = await fetch('/api/finops/commitment/simulate', {
+            const response = await fetch('/api/finops/commitments/simulate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -475,7 +475,7 @@ window.saveBudgetCap = async () => {
     const threshold = document.getElementById('budget-cap')?.value || document.getElementById('budget-threshold')?.value;
     if(threshold) {
         try {
-            const response = await fetch('/api/finops/budget/update', {
+            const response = await fetch('/api/finops/budget/threshold', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ threshold: parseFloat(threshold) })
@@ -542,7 +542,7 @@ window.submitNewMetric = async () => {
     }
     
     try {
-        const response = await fetch('/api/finops/business-metrics', {
+        const response = await fetch('/api/finops/metrics/add', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: name, target_value: parseFloat(target) })
@@ -606,7 +606,7 @@ window.purchaseSimCommitment = async () => {
     const hourly_spend = document.getElementById('sim-hourly-spend')?.value;
     
     try {
-        const response = await fetch('/api/finops/commitment/simulate', {
+        const response = await fetch('/api/finops/commitments/simulate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -625,7 +625,7 @@ window.purchaseSimCommitment = async () => {
         const data = await response.json();
         
         // Purchase the commitment
-        const purchaseResponse = await fetch('/api/finops/commitment/purchase', {
+        const purchaseResponse = await fetch('/api/finops/commitments/purchase', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ simulation: data.simulation })
@@ -2007,7 +2007,7 @@ const fetchJson = async (url) => {
 
 window.initFinopsIntelligence = async () => {
     const loaders = [
-        fetchJson('/api/finops/tag-health').then((data) => {
+        fetchJson('/api/finops/tags/health').then((data) => {
             if (data.status !== 'success') return;
             const rate = data.compliance_rate ?? 0;
             const indicator = document.getElementById('tag-health-indicator');
@@ -2181,7 +2181,7 @@ window.initFinopsIntelligence = async () => {
                 ).join('') || '<p class="text-xs text-slate-500">No policy violations.</p>';
             }
         }),
-        fetchJson('/api/finops/budget-status').then((data) => {
+        fetchJson('/api/finops/budget/status').then((data) => {
             if (data.status !== 'success') return;
             const list = document.getElementById('budget-list');
             if (list) {

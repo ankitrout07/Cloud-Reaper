@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
+from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
 
@@ -11,20 +14,19 @@ from reaper.collectors.providers.azure_collector import get_azure_collector
 from reaper.engine.core.calculator import SpotEvictionPredictor
 from reaper.engine.core.economics import RegionalArbitrage
 from reaper.engine.models.resources import (
+    ActionLog,
+    AppSetting,
     BusinessMetric,
+    CloudCommitment,
     CostHistory,
+    ReapAction,
     Resource,
     SessionLocal,
 )
 from reaper.utils.error_handler import ErrorCategory, get_logger, handle_exception
-from reaper.web.app_async import settings_state
-
-
-def jsonify(*args, **kwargs):
-    from fastapi.responses import JSONResponse
-    content = args[0] if args and isinstance(args[0], dict) else kwargs
-    status_code = kwargs.pop("status_code", 200)
-    return JSONResponse(content=content, status_code=status_code)
+from reaper.web.app_async import persist_settings_state, settings_state
+from reaper.web.compat import jsonify
+from reaper.web.deps import require_mutation_auth
 
 logger = get_logger(__name__)
 
@@ -37,6 +39,65 @@ def _run_collector(method_name: str):
     if method and callable(method):
         return method()
     return []
+
+
+def _is_remediation_enabled() -> bool:
+    """Mirror AzureRemediator's dry-run gate: real changes require both
+    ENABLE_REMEDIATION=true and DRY_RUN_MODE!=true."""
+    return (
+        os.getenv("ENABLE_REMEDIATION", "false").lower() == "true"
+        and os.getenv("DRY_RUN_MODE", "true").lower() != "true"
+    )
+
+
+def _record_finops_action(
+    action_type: str,
+    resource_id: str | None,
+    details: dict | str,
+    *,
+    reap_action: str | None = None,
+    authorized_by: str = "finops-api",
+    status: str = "SUCCESS",
+) -> None:
+    """Best-effort persistence of a FinOps action into action_logs and,
+    when ``reap_action`` is given, reap_actions.
+
+    ActionLog.resource_id / ReapAction.resource_id are FKs into
+    legacy_resources which Go-scanned IDs never populate, so the real ID is
+    embedded in the details payload and the FK column stays NULL.
+    """
+
+    def _write() -> None:
+        db = SessionLocal()
+        try:
+            details_str = details if isinstance(details, str) else json.dumps(details)
+            db.add(
+                ActionLog(
+                    resource_id=None,
+                    action_type=action_type,
+                    status=status,
+                    details=json.dumps({"resource_id": resource_id, "details": details_str}),
+                )
+            )
+            if reap_action:
+                db.add(
+                    ReapAction(
+                        resource_id=None,
+                        action=reap_action,
+                        authorized_by=f"{authorized_by}:{resource_id or '-'}",
+                    )
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    try:
+        _write()
+    except Exception as exc:
+        logger.warning("finops audit persistence failed (%s): %s", action_type, exc)
 
 @router.get("/api/finops/budget/data")
 async def get_budget_data(request: Request):
@@ -94,7 +155,7 @@ async def get_budget_data(request: Request):
         )
         return JSONResponse(status_code=500, content=error_response)
 
-@router.post("/api/finops/budget/threshold")
+@router.post("/api/finops/budget/threshold", dependencies=[Depends(require_mutation_auth)])
 async def update_budget_threshold(request: Request):
     """Direct endpoint to update budget threshold."""
     try:
@@ -106,6 +167,7 @@ async def update_budget_threshold(request: Request):
             )
 
         settings_state["budget_threshold"] = float(threshold)
+        persist_settings_state()
         return jsonify(
             {
                 "status": "success",
@@ -225,7 +287,7 @@ async def get_issues_data(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/issues/remediate")
+@router.post("/api/finops/issues/remediate", dependencies=[Depends(require_mutation_auth)])
 async def remediate_issue(request: Request):
     """Execute remediation action on a cost governance issue."""
     try:
@@ -239,14 +301,38 @@ async def remediate_issue(request: Request):
                 content={"status": "error", "message": "Issue ID and action are required"},
             )
 
-        # In a real implementation, this would call Azure SDK to perform the action
-        # For now, return success
+        resource_id = data.get("resource_id")
+        resource_type = data.get("resource_type", "")
+
+        def _remediate():
+            """Execute the remediation against the cloud provider when the
+            payload identifies a concrete resource; otherwise record the
+            remediation decision for audit."""
+            result: dict = {"executed": False}
+            if resource_id:
+                c = get_azure_collector()
+                result = c.execute_reap(resource_id, resource_type or "virtualmachine")
+                result["executed"] = True
+            _record_finops_action(
+                "ISSUE_REMEDIATE",
+                resource_id or issue_id,
+                {"issue_id": issue_id, "action": action, "result": result},
+                reap_action=action,
+                authorized_by="issues-remediate",
+                status="SUCCESS" if result.get("status") in ("success", "dry_run") else "FAILED",
+            )
+            return result
+
+        result = await asyncio.to_thread(_remediate)
+
         return jsonify(
             {
                 "status": "success",
                 "message": f"Issue {issue_id} remediated with action: {action}",
                 "issue_id": issue_id,
                 "action": action,
+                "resource_id": resource_id,
+                "result": result,
             }
         )
     except Exception as e:
@@ -297,7 +383,7 @@ async def simulate_commitment_api(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/commitments/purchase")
+@router.post("/api/finops/commitments/purchase", dependencies=[Depends(require_mutation_auth)])
 async def purchase_commitment_api(request: Request):
     """Purchase a commitment based on simulation results."""
     try:
@@ -309,14 +395,50 @@ async def purchase_commitment_api(request: Request):
                 status_code=400, content={"status": "error", "message": "Simulation data required"}
             )
 
-        # In a real implementation, this would call Azure/AWS API to purchase
-        # For now, simulate success
+        provider = str(simulation.get("provider", "azure")).lower()
+        commitment_type = str(
+            simulation.get("type", simulation.get("commitment_type", "Savings Plan"))
+        )
+        term_years = int(simulation.get("term", 1) or 1)
+        hourly_commit = float(simulation.get("hourly_commit", 0.0) or 0.0)
         commitment_id = f"commit-{int(time.time())}"
+
+        def _persist_commitment():
+            db = SessionLocal()
+            try:
+                db.add(
+                    CloudCommitment(
+                        id=commitment_id,
+                        provider_type=provider,
+                        commitment_type=commitment_type,
+                        hourly_commitment=hourly_commit,
+                        status="ACTIVE",
+                        expiration_date=datetime.now(UTC) + timedelta(days=365 * term_years),
+                    )
+                )
+                db.add(
+                    ActionLog(
+                        resource_id=None,
+                        action_type="COMMITMENT_PURCHASE",
+                        status="SUCCESS",
+                        details=json.dumps(
+                            {"resource_id": commitment_id, "details": {"simulation": simulation}}
+                        ),
+                    )
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        await asyncio.to_thread(_persist_commitment)
 
         return jsonify(
             {
                 "status": "success",
-                "message": "Commitment purchased successfully",
+                "message": "Commitment recorded (provider purchase requires cloud credentials)",
                 "commitment_id": commitment_id,
                 "estimated_savings": simulation.get("annual_savings", 0),
             }
@@ -332,10 +454,35 @@ async def simulate_policy_api(request: Request):
         aggressiveness = int(data.get("aggressiveness", 50))
         spot_adoption = int(data.get("spot_adoption", 30))
 
-        # Calculate estimated savings based on parameters
+        # Calculate estimated savings based on parameters.
+        # Base the model on actual current-month spend (live collector →
+        # CostHistory fallback) rather than a hardcoded figure.
+        async def _current_monthly_spend() -> float:
+            def _fetch() -> float:
+                try:
+                    c = get_azure_collector()
+                    spend = c.get_cost_vs_budget().get("cumulative_spend")
+                    if spend:
+                        return float(spend)
+                except Exception:
+                    pass
+                try:
+                    db = SessionLocal()
+                    try:
+                        return float(
+                            db.query(func.sum(CostHistory.cost)).scalar() or 0.0
+                        )
+                    finally:
+                        db.close()
+                except Exception:
+                    return 0.0
+
+            return await asyncio.to_thread(_fetch)
+
+        base_monthly_spend = await _current_monthly_spend()
+
         # Higher aggressiveness + higher spot adoption = more savings
         savings_multiplier = (aggressiveness / 100) * 0.6 + (spot_adoption / 100) * 0.4
-        base_monthly_spend = 5000.00  # Example baseline
         monthly_savings = base_monthly_spend * savings_multiplier * 0.35
 
         # Calculate carbon offset (rough estimate)
@@ -348,6 +495,7 @@ async def simulate_policy_api(request: Request):
                 "simulation": {
                     "policy_aggressiveness": aggressiveness,
                     "spot_adoption": spot_adoption,
+                    "base_monthly_spend": round(base_monthly_spend, 2),
                     "monthly_savings": round(monthly_savings, 2),
                     "savings_percentage": round(savings_multiplier * 35, 1),
                     "carbon_offset_kg": round(carbon_offset_kg, 1),
@@ -358,25 +506,58 @@ async def simulate_policy_api(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/policy/apply")
+@router.post("/api/finops/policy/apply", dependencies=[Depends(require_mutation_auth)])
 async def apply_policy_api(request: Request):
-    """Apply a governance policy."""
+    """Apply a governance policy — persisted to app_settings so it survives
+    restarts, and recorded in the action log."""
     try:
         data = (await request.json() if await request.body() else {}) or {}
-        data.get("policy")
+        policy = data.get("policy")
+        if not policy:
+            return JSONResponse(
+                status_code=400, content={"status": "error", "message": "policy payload is required"}
+            )
 
-        # In a real implementation, this would save policy configuration
+        policy_id = f"policy-{int(time.time())}"
+
+        def _persist_policy():
+            db = SessionLocal()
+            try:
+                row = db.get(AppSetting, "governance_policy")
+                if row is None:
+                    row = AppSetting(key="governance_policy", value={})
+                    db.add(row)
+                policies = dict(row.value or {})
+                policies[policy_id] = {**(policy if isinstance(policy, dict) else {"policy": policy}), "applied_at": datetime.now(UTC).isoformat()}
+                row.value = policies
+                db.add(
+                    ActionLog(
+                        resource_id=None,
+                        action_type="POLICY_APPLY",
+                        status="SUCCESS",
+                        details=json.dumps({"resource_id": policy_id, "details": policy}),
+                    )
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        await asyncio.to_thread(_persist_policy)
+
         return jsonify(
             {
                 "status": "success",
-                "message": "Governance policy applied successfully",
-                "policy_id": f"policy-{int(time.time())}",
+                "message": "Governance policy applied and persisted",
+                "policy_id": policy_id,
             }
         )
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/metrics/add")
+@router.post("/api/finops/metrics/add", dependencies=[Depends(require_mutation_auth)])
 async def add_business_metric(request: Request):
     try:
         data = (await request.json() if await request.body() else {}) or {}
@@ -640,18 +821,90 @@ async def budget_status(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/budget/killswitch")
+@router.post("/api/finops/budget/killswitch", dependencies=[Depends(require_mutation_auth)])
 async def budget_killswitch(request: Request):
+    """Budget kill-switch: when spend or forecast breaches the configured
+    threshold, downsize the idle VM fleet (via AzureRemediator, which is
+    dry-run gated) and persist an audit trail."""
     try:
         data = (await request.json() if await request.body() else {}) or {}
         sub_name = data.get("subscription", "Unknown")
-        await asyncio.sleep(0.5)
+        threshold = float(settings_state.get("budget_threshold", 1000.0) or 1000.0)
+
+        def _run_killswitch():
+            c = get_azure_collector()
+            cost = c.get_cost_vs_budget()
+            spend = float(cost.get("cumulative_spend") or 0.0)
+            forecast = float(cost.get("forecast") or 0.0)
+            breached = spend > threshold or forecast > threshold * 1.1
+
+            idle = c.get_idle_vms(cpu_threshold=5.0) if breached else []
+
+            from reaper.remediators.azure_remediator import AzureRemediator
+
+            remediator = AzureRemediator()
+            stopped: list[dict] = []
+            monthly_savings = 0.0
+            for vm in idle:
+                result = remediator.downsize_vm(vm["id"])
+                outcome = result.get("status", "error")
+                if outcome in ("success", "dry_run"):
+                    stopped.append(
+                        {
+                            "name": vm.get("name"),
+                            "id": vm.get("id"),
+                            "action": "downsize",
+                            "result": outcome,
+                            "message": result.get("message", ""),
+                        }
+                    )
+                    monthly_savings += float(vm.get("cost") or 0.0)
+                    _record_finops_action(
+                        "KILLSWITCH_DOWNSIZE",
+                        vm.get("id"),
+                        {"vm": vm.get("name"), "result": result},
+                        reap_action="DOWNSIZE",
+                        authorized_by=f"killswitch:{sub_name}",
+                        status="SUCCESS" if outcome == "success" else "DRY_RUN",
+                    )
+                else:
+                    stopped.append(
+                        {
+                            "name": vm.get("name"),
+                            "id": vm.get("id"),
+                            "action": "downsize",
+                            "result": "error",
+                            "message": result.get("message", ""),
+                        }
+                    )
+
+            return {
+                "breached": breached,
+                "spend": spend,
+                "forecast": forecast,
+                "threshold": threshold,
+                "remediation_enabled": _is_remediation_enabled(),
+                "vms": stopped,
+                "monthly_savings": round(monthly_savings, 2),
+            }
+
+        outcome = await asyncio.to_thread(_run_killswitch)
+
         return jsonify(
             {
                 "status": "success",
-                "message": f"Kill-switch initiated for {sub_name}. Checking policy compliance...",
-                "vms_stopped": [],
-                "estimated_savings": "$0.00/day",
+                "message": (
+                    f"Kill-switch complete for {sub_name}: "
+                    f"{'budget breached — ' if outcome['breached'] else ''}"
+                    f"{len(outcome['vms'])} idle VM(s) processed"
+                    + ("" if outcome["remediation_enabled"] else " (dry-run: no real changes applied)")
+                ),
+                "vms_stopped": outcome["vms"],
+                "breached": outcome["breached"],
+                "current_spend": outcome["spend"],
+                "forecast": outcome["forecast"],
+                "budget_threshold": outcome["threshold"],
+                "estimated_savings": f"${outcome['monthly_savings'] / 30:.2f}/day",
             }
         )
     except Exception as e:
@@ -697,7 +950,7 @@ async def greenops(request: Request):
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
-@router.post("/api/finops/approve-reap")
+@router.post("/api/finops/approve-reap", dependencies=[Depends(require_mutation_auth)])
 async def approve_reap(request: Request):
     try:
         data = (await request.json() if await request.body() else {}) or {}
@@ -933,47 +1186,4 @@ async def ai_token_tracking(request: Request):
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
-# ─── Frontend Alias Routes ────────────────────────────────────────────────────
-# These aliases bridge URL mismatches between frontend calls and canonical routes.
-# Frontend uses singular "commitment" and hyphenated paths; backend uses plural
-# and slash-separated paths.  All aliases delegate to the canonical handlers.
-# TODO: Standardize on canonical routes and update frontend to use them directly
-# to reduce routing complexity and potential confusion.
-
-@router.post("/api/finops/commitment/simulate")
-async def commitment_simulate_alias(request: Request):
-    """Alias: singular 'commitment' → canonical 'commitments/simulate'."""
-    return await simulate_commitment_api(request)
-
-
-@router.post("/api/finops/commitment/purchase")
-async def commitment_purchase_alias(request: Request):
-    """Alias: singular 'commitment' → canonical 'commitments/purchase'."""
-    return await purchase_commitment_api(request)
-
-
-@router.get("/api/finops/budget-status")
-async def budget_status_alias(request: Request):
-    """Alias: 'budget-status' (hyphen) → canonical 'budget/status'."""
-    return await budget_status(request)
-
-
-@router.get("/api/finops/tag-health")
-async def tag_health_alias(request: Request):
-    """Alias: 'tag-health' → canonical 'tags/health'."""
-    return await tag_health(request)
-
-
-@router.post("/api/finops/business-metrics")
-async def business_metrics_alias(request: Request):
-    """Alias: 'business-metrics' → canonical 'metrics/add'."""
-    return await add_business_metric(request)
-
-
-@router.post("/api/finops/budget/update")
-async def budget_update_alias(request: Request):
-    """Alias: 'budget/update' → canonical 'budget/threshold'.
-    Frontend sends { threshold: <value> } which matches the threshold handler.
-    """
-    return await update_budget_threshold(request)
 
