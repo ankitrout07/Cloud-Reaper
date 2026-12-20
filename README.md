@@ -7,11 +7,11 @@
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20Concurrency-003B57?logo=sqlite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Microservices-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Tests](https://img.shields.io/badge/Tests-119%20Python%20%2B%208%20Go-success)
+![Tests](https://img.shields.io/badge/Tests-137%20Python%20%2B%20Go-success)
 
 A high-performance **Hybrid FinOps Intelligence Engine** designed to bridge the gap between cloud financial management and automated engineering action.
 
-Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performance Core) to achieve massive scanning speeds across large-scale multi-cloud environments. It features an **Asynchronous SQLite Snapshot Engine** with Write-Ahead Logging (WAL) concurrency, a **Unified Go Engine** collapsing 7 microservices into a single resident process, shared `AzureCollector` client caching across web handlers, parallel retail price scraping with HTTP 429 retry-after backoff, real-time cost reduction recommendations, regional price arbitrage, Q-learning right-sizing, ARIMA budget forecasting, an encrypted credential vault, and a **Cost-Bounded Performance Copilot** powered by Google Gemini 2.5 Flash.
+Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performance Core) to achieve massive scanning speeds across large-scale multi-cloud environments. It features an **Asynchronous SQLite Snapshot Engine** with Write-Ahead Logging (WAL) concurrency, a **Unified Go Engine** collapsing 7 microservices into a single resident process, shared `AzureCollector` client caching across web handlers, a provider-agnostic `get_cloud_collector()` factory serving AWS/GCP from the Go engine snapshot, parallel retail price scraping with HTTP 429 retry-after backoff, real-time cost reduction recommendations, regional price arbitrage, Q-learning right-sizing, ARIMA budget forecasting, an encrypted credential vault, and a **Cost-Bounded Performance Copilot** powered by Google Gemini 2.5 Flash.
 
 ---
 
@@ -152,7 +152,7 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 1. **Background Cloud Scan**: On schedule or user trigger (`POST /api/resources/scan`), the resident Go engine concurrently scrapes cloud APIs using goroutines, lockless token-bucket rate limiting, and parallel pricing workers.
 2. **Normalized Snapshot Persistence**: Resources and price quotes are stored directly into SQLite (`data/reaper.db`) in WAL journal mode with composite indexes (`ix_resources_lookup`).
 3. **Instant Inventory Access**: Dashboard views query the local DB snapshot via `GET /api/resources/inventory`, yielding sub-millisecond responses without blocking on remote cloud API latency.
-4. **Python Intelligence Layer**: Asynchronously queries the DB snapshot to compute ARIMA anomaly detection, Q-learning right-sizing, GreenOps carbon scoring, and unit economics models using shared per-subscription `AzureCollector` clients.
+4. **Python Intelligence Layer**: Asynchronously queries the DB snapshot to compute ARIMA anomaly detection, Q-learning right-sizing, GreenOps carbon scoring, and unit economics models via the provider-aware `get_cloud_collector()` factory (live `AzureCollector` for Azure, Go-snapshot-backed `GoBackedCollector` for AWS/GCP).
 5. **Real-Time WebSocket Streaming**: Telemetry metrics and pipeline updates stream directly to the browser via Socket.IO.
 6. **Audit & Activity Persistence**: Remediation and protection actions are recorded into `action_logs` and `reap_actions` tables and surfaced in the UI via `/api/activity`.
 
@@ -190,7 +190,8 @@ Cloud-Reaper/
 │   │   ├── cli.py              # CLI runner (scan, --metrics, --enhanced-pipeline, --pr-simulation)
 │   │   ├── collectors/         # Multi-cloud scrapers & price clients
 │   │   │   ├── providers/            # Cloud provider collectors
-│   │   │   │   └── azure_collector.py    # Core Azure collector + shared per-sub cache
+│   │   │   │   ├── azure_collector.py    # Core Azure collector + shared per-sub cache
+│   │   │   │   └── generic.py            # Provider-agnostic GoBackedCollector + get_cloud_collector() factory
 │   │   │   ├── prices/               # Pricing API clients
 │   │   │   │   ├── azure.py              # Azure Retail Pricing API client
 │   │   │   │   ├── aws.py                # AWS Pricing API client
@@ -393,6 +394,7 @@ For detailed IAM policies and security configuration, see [Security & IAM Polici
   - **GCP**: `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`
 - `GEMINI_API_KEY` — Google AI Studio API key (required for AI Copilot & RAG search)
 - `AI_BACKEND` — AI backend selection: `gemini`, `openai`, or `ensemble` (default: `gemini`)
+- `REAPER_ACTIVE_PROVIDER` — Active cloud provider for web-tier analytics: `azure` (default), `aws`, or `gcp`. Also selectable in Settings → Cloud Providers.
 
 **⚠️ Security Note**: Cloud-Reaper uses a security-first architecture. Start with read-only IAM policies (Reader/Viewer/ReadOnlyAccess) and dry-run mode enabled. See [Security & IAM Policies](docs/SECURITY_IAM_POLICIES.md) for detailed configuration guidance.
 
@@ -816,10 +818,19 @@ Cloud-Reaper includes a built-in encrypted vault for managing cloud credentials 
 
 | Provider | Go Scanner | Python Collector | Price Client | Features |
 |---|---|---|---|---|
-| **Azure** | `azure_scraper.go` | `azure_collector.py` | `azure.py` | VMs, Disks, Snapshots, NSGs, Monitor Metrics |
-| **AWS** | `aws_scraper.go` | — | `aws.py` | EC2, EBS, S3, IAM resource scanning |
-| **GCP** | `gcp_scraper.go` | — | `gcp.py` | Compute Engine, Persistent Disks, GCS, GKE |
+| **Azure** | `azure_scraper.go` | `azure_collector.py` (live SDK) | `azure.py` | VMs, Disks, Snapshots, NSGs, Monitor Metrics, Cost Management, RI/SP advice |
+| **AWS** | `aws_scraper.go` | `generic.py` (`GoBackedCollector`) | `aws.py` | EC2, EBS, S3 inventory + spend from Go snapshot |
+| **GCP** | `gcp_scraper.go` | `generic.py` (`GoBackedCollector`) | `gcp.py` | Compute Engine, Persistent Disks, GCS inventory + spend from Go snapshot |
 | **Kubernetes** | `k8s_scraper.go` | — | — | Pod metrics, node utilization, MostAllocated bin-packing |
+
+### Provider-Agnostic Collector Layer
+
+All web-tier endpoints resolve collectors through `get_cloud_collector()` (`src/reaper/collectors/providers/generic.py`), which returns:
+
+- **Azure** → the live `AzureCollector` (full Azure SDK surface)
+- **AWS / GCP** → `GoBackedCollector`, which serves the same method surface from the Go engine's normalized `resources` snapshot — real inventory, regions, and monthly spend estimates today; recommendation endpoints (anomalies, RI/SP, orphan analysis) return empty states until Go-side equivalents land
+
+The active provider is selected via `REAPER_ACTIVE_PROVIDER` (`azure` default) or the Settings → Cloud Providers UI. Endpoints return `503 NOT_CONFIGURED` with a clear message when no provider credentials exist, instead of generic 500s.
 
 All non-Azure collectors implement the unified `CloudProvider` interface:
 
@@ -1171,6 +1182,9 @@ cp .env.example .env
 Full history in **[CHANGELOG.md](CHANGELOG.md)**.
 
 **Recent Highlights:**
+- **Provider-Agnostic Collector Layer**: `get_cloud_collector()` factory + `GoBackedCollector` bring AWS/GCP support to the entire web tier — endpoints resolve the active provider (`REAPER_ACTIVE_PROVIDER`) and serve real inventory/spend from the Go snapshot; unconfigured providers get clean `503 NOT_CONFIGURED` responses.
+- **Go ↔ Python Schema Alignment**: Go engine writes now match the Python `CloudResource`/`ActionLog` schema; `handleScan` dispatches to AWS/GCP scrapers; DB path resolves to `<repo-root>/data/reaper.db`.
+- **Security Hardening**: Mutation endpoints gated by `require_mutation_auth` (API token or vault session), loopback-only CORS, durable `app_settings` persistence for UI settings.
 - **Shared `AzureCollector` Instance Caching**: Added `get_azure_collector()` per-subscription caching across web handlers (`app_async.py`, `financial.py`, `finops.py`, `resources.py`, `cost_optimization_service.py`), avoiding redundant `DefaultAzureCredential` and ~9 management client initializations per request.
 - **Windows Desktop Installer**: Added `installer/` (Inno Setup script `CloudReaper.iss`, `build.ps1`, `env.example`) and `packaging/` (`reaper_launcher.py`, `cloud_reaper.spec`) to ship a self-contained per-user Windows installer bundling the Go unified engine and FastAPI dashboard.
 - **Dependency & Test Hygiene**: Bumped dependency minimums in `requirements.txt` and `requirements-dev.txt`, marked standalone `tests/integration/test_go_integration.py` (`__test__ = False`), and aligned `test_rag_search.py` with the `docs/*.md` browser.

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] / Recent Updates
 
+### ☁️ Multi-Provider Web Tier
+- **Provider-Agnostic Collector Factory**: Added `get_cloud_collector()` and `GoBackedCollector` (`src/reaper/collectors/providers/generic.py`). AWS/GCP web-tier endpoints now resolve the active provider and serve inventory, regions, and monthly spend from the Go engine's normalized `resources` snapshot instead of failing with `AZURE_SUBSCRIPTION_ID` errors. Azure continues to use the live `AzureCollector`.
+- **Graceful Unconfigured State**: New `api_error_response()` helper returns `503 NOT_CONFIGURED` with a "connect a provider" message across all routers when cloud credentials are missing, replacing generic 500s.
+- **Provider Selection**: Active provider honored via `REAPER_ACTIVE_PROVIDER` env var or Settings → Cloud Providers (`credential_service.get_active_provider()`).
+
+### 🐛 Bug Fixes & Schema Alignment
+- **Go ↔ Python Schema Alignment**: Go engine `resources`/`action_logs` writes now target the Python `CloudResource`/`ActionLog` schema (`provider`, `resource_type`, `cost_attributes` JSON, `last_scanned`), fixing silent `[bridge][warn]` write failures. `db.Connect()` resolves `<repo-root>/data/reaper.db` instead of CWD-relative `./data`.
+- **Go Scan Dispatch**: `handleScan` now dispatches to AWS/GCP scrapers instead of always constructing `AzureScraper`.
+- **Resource Inventory Contract**: Fixed scan status (`accepted` vs `success`), ISO-8601 snapshot timestamp, persistent dismissal (`cost_attributes.dismissed` + `ActionLog` audit), and server-side CSV/JSON export filters.
+- **Inventory Query Pushdown**: Provider/resource-type/status filters pushed into SQL using `ix_resources_lookup`; search uses the DB snapshot.
+- **FinOps Endpoint Stubs Implemented**: Budget kill-switch, issue remediation, commitment purchase, policy apply, and simulate now persist `ActionLog`/`CloudCommitment`/`ReapAction`/`BusinessMetric` records; simulate uses live spend instead of a hardcoded $5,000.
+- **StructuredLogger Call-Site Fixes**: Replaced printf-style `logger.x("...%s...", arg)` calls (unsupported by `StructuredLogger`, raised `TypeError` inside `except` blocks) with f-strings across `app_async.py`, `finops.py`, `resources.py`, `catalog.py`, `logic.py`, and `cost_optimization_service.py`.
+- **Fixed `await` inside sync `def`** in `finops.py` commitment simulation (would have been a SyntaxError).
+
+### 🔒 Security & State Persistence
+- **Mutation Auth**: New `require_mutation_auth` dependency gates destructive endpoints (settings updates, security toggles, approve-reap, dismiss, budget/policy mutations) via `REAPER_API_TOKEN` or vault-unlocked session.
+- **CORS Hardening**: Restricted `allow_origins` from `*` to loopback origins.
+- **Durable Settings**: `settings_state` (currency, idle strategy, subscriptions, tags, webhooks, budget threshold) persisted to new `app_settings` SQLite table via `AppSetting` model; survives restarts and is shared across workers.
+- **Non-Blocking `.env` Writes**: `update_security_settings` moved `set_key` off the event loop via `asyncio.to_thread`.
+
+### 🧹 Hygiene & Performance
+- **Deduplicated `jsonify`**: Shared shim centralized in `src/reaper/web/compat.py`.
+- **Alias Route Consolidation**: Removed 9 frontend alias routes (finops commitment/budget/tag/metrics, settings save/credentials, vault config); JS callers updated to canonical paths.
+- **Tracked Background Tasks**: Scan tasks and `WebSocketBatcher` flush tasks tracked for clean shutdown; ~31 `print()` calls in `app_async.py` converted to `logger`.
+- **Dependency Resolution**: Capped `tenacity<9.2.0` to satisfy `google-genai>=3.7.0`; full requirements install verified on Python 3.12.
+
 ### 🏗️ Architecture & Refactoring
 - **Removed Ollama Integration**: Removed all Ollama backend code, tests, and documentation to simplify the AI backend architecture. Project now supports Gemini, OpenAI, and Ensemble modes only.
 - **Modular Web Routing**: Refactored the `app_async.py` main application file by splitting monolithic routes into a dedicated `routers/` package. Routes are now logically separated into `settings.py`, `vault.py`, `financial.py`, `finops.py`, `resources.py`, and `cost_optimization.py` for improved maintainability.
