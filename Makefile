@@ -25,9 +25,8 @@ venv:
 	@if [ ! -d "venv" ]; then python3 -m venv venv; fi
 	$(VENV_PYTHON) -m pip install --upgrade pip
 
-build:
-	mkdir -p bin
-	cd src/engine-go && go build -tags cli -ldflags="-s -w" -o ../../bin/reaper-engine .
+build: venv
+	$(VENV_PYTHON) bootstrap.py build
 
 test: test-python test-go
 

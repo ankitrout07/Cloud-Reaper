@@ -453,7 +453,7 @@ class CostOptimizationService:
                     self.optimizer.recommendations.extend(recs)
                     resources.append(resource)
         except Exception as exc:
-            logger.warning("Error analyzing VMs: %s", exc)
+            logger.warning(f"Error analyzing VMs: {exc}")
 
         # 2. Orphaned disks
         try:
@@ -496,7 +496,7 @@ class CostOptimizationService:
                     }
                 )
         except Exception as exc:
-            logger.warning("Error analyzing storage: %s", exc)
+            logger.warning(f"Error analyzing storage: {exc}")
 
         # 3. Remaining Azure service specs
         for spec in _AZURE_SERVICE_SPECS:
@@ -533,7 +533,7 @@ class CostOptimizationService:
                             }
                         )
             except Exception as exc:
-                logger.warning("Error analyzing %s: %s", spec.method, exc)
+                logger.warning(f"Error analyzing {spec.method}: {exc}")
 
         return resources
 

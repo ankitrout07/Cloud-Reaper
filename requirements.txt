@@ -75,7 +75,7 @@ python-dotenv>=1.2.4  # .env file loading
 pyyaml>=6.0.4  # price_book.yaml + config parsing
 requests>=2.34.2  # Synchronous HTTP (price catalog warmup, webhook notifications)
 httpx[http2]>=0.29.0  # Async HTTP client with HTTP/2 (Go microservice bridges)
-tenacity>=9.2.1  # Retry logic with exponential backoff (embedding API calls)
+tenacity>=9.0.0,<9.2.0  # Retry logic; capped by google-genai's tenacity<9.2.0 pin
 eval-type-backport>=0.4.0  # Python 3.9 typing compatibility shim for Pydantic v2
 
 # === AI / GenAI Backends ===

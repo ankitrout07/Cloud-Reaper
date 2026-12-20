@@ -371,7 +371,7 @@ class WebSocketBatcher:
                     f"{event}_batch", {"messages": messages, "count": len(messages)}, room=room
                 )
             except Exception as e:
-                logger.warning("[!] WebSocket batch emit error for %s: %s", event, e)
+                logger.warning(f"[!] WebSocket batch emit error for {event}: {e}")
 
     async def flush_all(self):
         """Flush all pending batches immediately."""
@@ -656,9 +656,9 @@ def _load_persisted_settings() -> None:
             merged.update(saved)
             settings_state.clear()
             settings_state.update(merged)
-            logger.info("Loaded persisted UI settings (%d keys)", len(saved))
+            logger.info(f"Loaded persisted UI settings ({len(saved)} keys)")
     except Exception as exc:
-        logger.warning("Could not load persisted settings, using defaults: %s", exc)
+        logger.warning(f"Could not load persisted settings, using defaults: {exc}")
 
 
 def persist_settings_state() -> None:
@@ -686,7 +686,7 @@ def persist_settings_state() -> None:
 
         _write()
     except Exception as exc:
-        logger.warning("Could not persist settings_state: %s", exc)
+        logger.warning(f"Could not persist settings_state: {exc}")
 
 
 _load_persisted_settings()
@@ -778,7 +778,7 @@ async def _get_cached_user_info(request: Request) -> tuple[str, str]:
 
         return user_name, sub_name
     except Exception as e:
-        logger.debug("Could not fetch cloud user info: %s", e)
+        logger.debug(f"Could not fetch cloud user info: {e}")
         return "Cloud User", "Demo Mode"
 
 

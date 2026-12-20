@@ -97,7 +97,7 @@ def _record_finops_action(
     try:
         _write()
     except Exception as exc:
-        logger.warning("finops audit persistence failed (%s): %s", action_type, exc)
+        logger.warning(f"finops audit persistence failed ({action_type}): {exc}")
 
 @router.get("/api/finops/budget/data")
 async def get_budget_data(request: Request):

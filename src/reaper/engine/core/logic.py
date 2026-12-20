@@ -239,7 +239,7 @@ class BudgetForecaster:
             }
         except Exception as exc:
             # BUG-09 fix: log the suppressed exception so failures aren't invisible.
-            logger.warning("ARIMA forecasting failed (%r); falling back to linear trend", exc)
+            logger.warning(f"ARIMA forecasting failed ({exc!r}); falling back to linear trend")
             return self._linear_fallback(daily_spend_history, days_to_predict)
 
     def _linear_fallback(self, history, days):

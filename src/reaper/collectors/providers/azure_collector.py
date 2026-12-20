@@ -1399,7 +1399,7 @@ class AzureCollector:
                 repo_root = Path(__file__).resolve().parents[4]
                 expected = repo_root / "bin" / "reaper-engine"
                 print(
-                    f"[-] Error: Go binary not found at {expected}. Run ./scripts/reap.sh to build."
+                    f"[-] Error: Go binary not found at {expected}. Run `python bootstrap.py build` to build it."
                 )
                 return {}
 

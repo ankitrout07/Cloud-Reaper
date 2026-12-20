@@ -196,7 +196,7 @@ async def _read_inventory_from_db(
     try:
         rows, last_scanned = await asyncio.to_thread(_sync_read)
     except Exception as exc:
-        logger.warning("DB snapshot read failed: %s — returning empty inventory", exc)
+        logger.warning(f"DB snapshot read failed: {exc} — returning empty inventory")
         rows = []
 
     # ── Build category buckets + summary ─────────────────────────────────────
@@ -374,7 +374,7 @@ async def trigger_scan(request: Request):
                         creds = conn.credentials or {}
                         subscription_id = creds.get("subscription_id", "")
             except Exception as exc:
-                logger.debug("Could not look up active connection: %s", exc)
+                logger.debug(f"Could not look up active connection: {exc}")
 
         import os
         subscription_id = subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")
@@ -411,7 +411,7 @@ async def trigger_scan(request: Request):
                             },
                         )
                     except Exception as ws_exc:
-                        logger.debug("scan status websocket emit failed: %s", ws_exc)
+                        logger.debug(f"scan status websocket emit failed: {ws_exc}")
                 else:
                     logger.warning("[scan] Go engine returned no result")
                     try:
@@ -645,7 +645,7 @@ def _persist_dismissal(resource_id: str, reason: str) -> bool:
                 )
             )
         except Exception as exc:  # audit log is best-effort; dismissal still counts
-            logger.warning("dismiss audit log write failed for %s: %s", resource_id, exc)
+            logger.warning(f"dismiss audit log write failed for {resource_id}: {exc}")
         return True
 
 

@@ -103,7 +103,7 @@ make lint
 # Run all tests (Python + Go)
 make test
 
-# Start the application (builds Go engine first, then runs reap.sh)
+# Start the application (builds all Go services first, then launches the dashboard)
 make run
 
 # Clean all build artifacts and caches

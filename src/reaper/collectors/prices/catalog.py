@@ -215,7 +215,7 @@ def warm_catalog(provider: str, *, force: bool = False) -> None:
                 "error": str(exc),
                 "source": _price_source(provider),
             }
-        logger.error("Price catalog warm failed for %s: %s", provider, exc)
+        logger.error(f"Price catalog warm failed for {provider}: {exc}")
 
 
 def warm_all_catalogs(*, force: bool = False) -> None:
