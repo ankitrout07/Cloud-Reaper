@@ -80,6 +80,12 @@ python bootstrap.py
 7. ✅ Launches the dashboard at **http://localhost:5001**
 
 > **macOS note:** Port 5001 is used by default to avoid AirPlay Receiver conflicts on port 5000.
+>
+> **PDF export (WeasyPrint):** The BOM/PDF export feature needs native Pango/Cairo libraries. On macOS install them once with:
+> ```bash
+> brew install pango gdk-pixbuf
+> ```
+> Without them the app still runs — PDF export simply degrades gracefully.
 
 ---
 

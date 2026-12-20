@@ -56,6 +56,10 @@ try:
 except Exception as e:
     HTML = None
     logger.info(f"[*] WeasyPrint could not be loaded: {e}")
+    if sys.platform == "darwin":
+        logger.info(
+            "[*] PDF export disabled. Install native libs with: brew install pango gdk-pixbuf"
+        )
 
 from reaper.collectors.prices.catalog import (
     CatalogQueryParams,

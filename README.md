@@ -392,6 +392,7 @@ For detailed IAM policies and security configuration, see [Security & IAM Polici
   - **Azure**: `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`
   - **AWS**: `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
   - **GCP**: `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`
+- **macOS only (optional, for PDF export)**: `brew install pango gdk-pixbuf` — native libraries required by WeasyPrint; the app runs without them but PDF BOM export is disabled
 - `GEMINI_API_KEY` — Google AI Studio API key (required for AI Copilot & RAG search)
 - `AI_BACKEND` — AI backend selection: `gemini`, `openai`, or `ensemble` (default: `gemini`)
 - `REAPER_ACTIVE_PROVIDER` — Active cloud provider for web-tier analytics: `azure` (default), `aws`, or `gcp`. Also selectable in Settings → Cloud Providers.
