@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 # (reap, search, etc.) so that the SDK credential flow does not run at import time.
 from reaper.utils.error_handler import get_logger
 from reaper.web.compat import jsonify
-from reaper.web.deps import require_mutation_auth
+from reaper.web.deps import api_error_response, require_mutation_auth
 
 logger = get_logger(__name__)
 
@@ -330,7 +330,7 @@ async def get_resource_inventory(request: Request):
         })
     except Exception as e:
         logger.exception("Error reading inventory snapshot")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.post("/api/resources/scan")
@@ -448,7 +448,7 @@ async def trigger_scan(request: Request):
         })
     except Exception as e:
         logger.exception("Error triggering scan")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 
@@ -500,7 +500,7 @@ async def get_resource_inventory_summary(request: Request):
         })
     except Exception as e:
         logger.exception("Error reading inventory summary")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/resources/search")
 async def search_resources(request: Request):
@@ -613,7 +613,7 @@ async def search_resources(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 def _persist_dismissal(resource_id: str, reason: str) -> bool:
@@ -683,7 +683,7 @@ async def dismiss_resource_by_body(request: Request):
         reason = (data or {}).get("reason", "Manual dismissal")
         return await _dismiss_resource_payload(resource_id, reason)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.post("/api/resources/{resource_id}/dismiss", dependencies=[Depends(require_mutation_auth)])
@@ -702,7 +702,7 @@ async def dismiss_resource(request: Request, resource_id: str):
         reason = (data or {}).get("reason", "Manual dismissal")
         return await _dismiss_resource_payload(resource_id, reason)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.get("/api/resources/export/csv")
@@ -792,7 +792,7 @@ async def export_resources_csv(request: Request):
         )
     except Exception as e:
         logger.exception("Error exporting CSV")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.get("/api/resources/export/json")
@@ -865,5 +865,5 @@ async def export_resources_json(request: Request):
         )
     except Exception as e:
         logger.exception("Error exporting JSON")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 

@@ -5,11 +5,12 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from reaper.collectors.providers.azure_collector import get_azure_collector
+from reaper.collectors.providers.generic import get_cloud_collector
 from reaper.utils.error_handler import get_logger
 from reaper.web.app_async import is_first_run as app_is_first_run
 from reaper.web.app_async import settings_state
 from reaper.web.compat import jsonify
+from reaper.web.deps import api_error_response
 
 
 def is_first_run():
@@ -40,7 +41,7 @@ async def calculate_target_margin(request: Request):
             )
 
         def _fetch_tmf_data():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return (
                 c.get_resource_cost_summary(),
                 c.get_vm_inventory(),
@@ -403,7 +404,7 @@ async def calculate_target_margin(request: Request):
         import traceback
 
         traceback.print_exc()
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/financial/target-margin/apply")
 async def apply_target_margin_optimizations(request: Request):
@@ -481,7 +482,7 @@ async def apply_target_margin_optimizations(request: Request):
 
     except Exception as e:
         print(f"[!] Error applying optimizations: {e}")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/financial/current-spend")
 async def get_current_spend(request: Request):
@@ -520,7 +521,7 @@ async def get_current_spend(request: Request):
             try:
 
                 def _fetch_cost_data():
-                    c = get_azure_collector()
+                    c = get_cloud_collector()
                     return c.get_resource_cost_summary(), c.get_cost_vs_budget()
 
                 resource_cost_summary, cost_data = await asyncio.to_thread(_fetch_cost_data)
@@ -580,7 +581,7 @@ async def get_current_spend(request: Request):
         )
     except Exception as e:
         print(f"[!] Error fetching current spend: {e}")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/financial/spend-config")
 async def update_spend_config(request: Request):
@@ -639,7 +640,7 @@ async def update_spend_config(request: Request):
         )
     except Exception as e:
         print(f"[!] Error updating spend config: {e}")
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 # ─── Frontend Alias Routes ─────────────────────────────────────────────────────

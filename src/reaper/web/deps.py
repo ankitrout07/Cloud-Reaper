@@ -54,3 +54,39 @@ async def require_mutation_auth(request: Request):
             "code": "AUTH_REQUIRED",
         },
     )
+
+
+# Substrings that indicate missing cloud credentials/configuration rather than
+# an internal fault.  Endpoints should surface these as 503 so the UI can show
+# a "connect a provider" state instead of a generic 500.
+_CONFIG_ERROR_MARKERS = (
+    "is required to initialize",
+    "credentials",
+    "not configured",
+    "no active",
+    "subscription_id",
+    "az login",
+    "defaultazurecredential",
+)
+
+
+def api_error_response(exc: Exception, *, status_code: int = 500) -> JSONResponse:
+    """Build a consistent error JSONResponse for route handlers.
+
+    Returns 503 + ``code: NOT_CONFIGURED`` when the exception looks like a
+    missing-credentials/configuration problem; otherwise the supplied
+    ``status_code`` (default 500).
+    """
+    msg = str(exc)
+    lowered = msg.lower()
+    if any(marker in lowered for marker in _CONFIG_ERROR_MARKERS):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "code": "NOT_CONFIGURED",
+                "message": msg,
+                "user_message": "Cloud credentials are not configured. Connect a provider in Settings to enable live data.",
+            },
+        )
+    return JSONResponse(status_code=status_code, content={"status": "error", "message": msg})

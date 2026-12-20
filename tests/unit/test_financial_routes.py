@@ -65,7 +65,7 @@ class FinancialRoutesTestCase(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["status"], "error")
 
-    @patch("reaper.web.routers.financial.get_azure_collector")
+    @patch("reaper.web.routers.financial.get_cloud_collector")
     def test_target_margin_calculate_api(self, mock_azure_collector):
         """Test the enhanced target margin calculation API with sophisticated algorithms."""
         # Mock the Azure collector to return sample data
@@ -143,7 +143,7 @@ class FinancialRoutesTestCase(unittest.TestCase):
             self.assertIn("remaining_gap", data)
             self.assertIn("total_potential", data)
 
-    @patch("reaper.web.routers.financial.get_azure_collector")
+    @patch("reaper.web.routers.financial.get_cloud_collector")
     def test_target_margin_calculate_api_insufficient_potential(self, mock_azure_collector):
         """Test target margin calculation when potential savings are insufficient."""
         mock_collector_instance = MagicMock()

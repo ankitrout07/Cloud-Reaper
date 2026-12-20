@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
 
-from reaper.collectors.providers.azure_collector import get_azure_collector
+from reaper.collectors.providers.generic import get_cloud_collector
 from reaper.engine.core.calculator import SpotEvictionPredictor
 from reaper.engine.core.economics import RegionalArbitrage
 from reaper.engine.models.resources import (
@@ -26,7 +26,7 @@ from reaper.engine.models.resources import (
 from reaper.utils.error_handler import ErrorCategory, get_logger, handle_exception
 from reaper.web.app_async import persist_settings_state, settings_state
 from reaper.web.compat import jsonify
-from reaper.web.deps import require_mutation_auth
+from reaper.web.deps import api_error_response, require_mutation_auth
 
 logger = get_logger(__name__)
 
@@ -34,7 +34,7 @@ router = APIRouter(tags=["finops"])
 
 def _run_collector(method_name: str):
     """Helper function to run AzureCollector methods synchronously."""
-    c = get_azure_collector()
+    c = get_cloud_collector()
     method = getattr(c, method_name, None)
     if method and callable(method):
         return method()
@@ -108,7 +108,7 @@ async def get_budget_data(request: Request):
 
         # Get actual spend data from Azure Collector if available
         def _fetch_cost_data():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_cost_vs_budget()
 
         try:
@@ -176,7 +176,7 @@ async def update_budget_threshold(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/budget/chart")
 async def get_budget_chart_data(request: Request):
@@ -184,7 +184,7 @@ async def get_budget_chart_data(request: Request):
     try:
 
         def _fetch_chart_data():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_cost_vs_budget_chart()
 
         try:
@@ -215,7 +215,7 @@ async def get_commitments_data(request: Request):
     try:
 
         def _fetch_commitments():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_active_commitments(), c.get_ri_coverage(), c.get_ri_recommendations()
 
         try:
@@ -255,7 +255,7 @@ async def get_issues_data(request: Request):
     try:
 
         def _fetch_issues():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_cost_governance_issues()
 
         try:
@@ -285,7 +285,7 @@ async def get_issues_data(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/issues/remediate", dependencies=[Depends(require_mutation_auth)])
 async def remediate_issue(request: Request):
@@ -310,7 +310,7 @@ async def remediate_issue(request: Request):
             remediation decision for audit."""
             result: dict = {"executed": False}
             if resource_id:
-                c = get_azure_collector()
+                c = get_cloud_collector()
                 result = c.execute_reap(resource_id, resource_type or "virtualmachine")
                 result["executed"] = True
             _record_finops_action(
@@ -336,7 +336,7 @@ async def remediate_issue(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/commitments/simulate")
 async def simulate_commitment_api(request: Request):
@@ -381,7 +381,7 @@ async def simulate_commitment_api(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/commitments/purchase", dependencies=[Depends(require_mutation_auth)])
 async def purchase_commitment_api(request: Request):
@@ -444,7 +444,7 @@ async def purchase_commitment_api(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/policy/simulate")
 async def simulate_policy_api(request: Request):
@@ -460,7 +460,7 @@ async def simulate_policy_api(request: Request):
         async def _current_monthly_spend() -> float:
             def _fetch() -> float:
                 try:
-                    c = get_azure_collector()
+                    c = get_cloud_collector()
                     spend = c.get_cost_vs_budget().get("cumulative_spend")
                     if spend:
                         return float(spend)
@@ -504,7 +504,7 @@ async def simulate_policy_api(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/policy/apply", dependencies=[Depends(require_mutation_auth)])
 async def apply_policy_api(request: Request):
@@ -555,7 +555,7 @@ async def apply_policy_api(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/metrics/add", dependencies=[Depends(require_mutation_auth)])
 async def add_business_metric(request: Request):
@@ -590,7 +590,7 @@ async def add_business_metric(request: Request):
             content={"status": "success", "message": f"Metric '{name}' recorded successfully."},
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/tags/health")
 async def tag_health(request: Request):
@@ -631,14 +631,14 @@ async def tag_health(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/anomalies")
 async def anomalies(request: Request):
     try:
 
         def _get_anomalies():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_anomaly_data()
 
         data = await asyncio.to_thread(_get_anomalies)
@@ -650,7 +650,7 @@ async def anomalies(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/anomalies/triage")
 async def anomalies_triage(request: Request):
@@ -672,7 +672,7 @@ async def anomalies_triage(request: Request):
 
         return {"status": "success", "playbook": playbook}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/unit-economics")
 async def unit_economics(request: Request):
@@ -730,14 +730,14 @@ async def unit_economics(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/ri-advisor")
 async def ri_advisor(request: Request):
     try:
 
         def _get_candidates():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_ri_sp_candidates()
 
         candidates = await asyncio.to_thread(_get_candidates)
@@ -749,14 +749,14 @@ async def ri_advisor(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/cold-storage")
 async def cold_storage(request: Request):
     try:
 
         def _get_buckets():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_cold_storage_candidates()
 
         buckets = await asyncio.to_thread(_get_buckets)
@@ -768,14 +768,14 @@ async def cold_storage(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/modernization")
 async def modernization(request: Request):
     try:
 
         def _get_suggestions():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_modernization_candidates()
 
         suggestions = await asyncio.to_thread(_get_suggestions)
@@ -787,14 +787,14 @@ async def modernization(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/policy-violations")
 async def policy_violations(request: Request):
     try:
 
         def _get_violations():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_policy_violations()
 
         violations = await asyncio.to_thread(_get_violations)
@@ -806,20 +806,20 @@ async def policy_violations(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/budget/status")
 async def budget_status(request: Request):
     try:
 
         def _get_budget_status():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_budget_status()
 
         budgets = await asyncio.to_thread(_get_budget_status)
         return {"status": "success", "budgets": budgets}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/budget/killswitch", dependencies=[Depends(require_mutation_auth)])
 async def budget_killswitch(request: Request):
@@ -832,7 +832,7 @@ async def budget_killswitch(request: Request):
         threshold = float(settings_state.get("budget_threshold", 1000.0) or 1000.0)
 
         def _run_killswitch():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             cost = c.get_cost_vs_budget()
             spend = float(cost.get("cumulative_spend") or 0.0)
             forecast = float(cost.get("forecast") or 0.0)
@@ -908,33 +908,33 @@ async def budget_killswitch(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/burn-rate-forecast")
 async def burn_rate_forecast(request: Request):
     try:
 
         def _get_forecast():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_burn_rate_forecast()
 
         forecast = await asyncio.to_thread(_get_forecast)
         return {"status": "success", "forecast": forecast}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/virtual-tags")
 async def virtual_tags(request: Request):
     try:
 
         def _get_virtual_tags():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_virtual_tags()
 
         virtual_tags = await asyncio.to_thread(_get_virtual_tags)
         return {"status": "success", "virtual_tags": virtual_tags}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/greenops")
 async def greenops(request: Request):
@@ -948,7 +948,7 @@ async def greenops(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/finops/approve-reap", dependencies=[Depends(require_mutation_auth)])
 async def approve_reap(request: Request):
@@ -961,12 +961,12 @@ async def approve_reap(request: Request):
             )
 
         def _execute_reap():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.execute_reap(res_id, res_type)
 
         return await asyncio.to_thread(_execute_reap)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/arbitrage")
 async def get_arbitrage(request: Request):
@@ -984,14 +984,14 @@ async def get_arbitrage(request: Request):
         result = arb.analyze_arbitrage(sku, region, price)
         return {"status": "success", "recommendation": result}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/utilization")
 async def utilization(request: Request):
     try:
 
         def _get_utilization():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_utilization_report()
 
         report = await asyncio.to_thread(_get_utilization)
@@ -1010,7 +1010,7 @@ async def utilization(request: Request):
             )
         return {"status": "success", "report": formatted_report}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/finops/spot-prediction")
 async def spot_prediction(request: Request):
@@ -1040,7 +1040,7 @@ async def spot_prediction(request: Request):
         result["advisor"] = advisor_risk
         return {"status": "success", "prediction": result}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 def _load_k8s_clusters_from_snapshot() -> tuple[list[dict] | None, list[dict] | None]:
@@ -1121,7 +1121,7 @@ async def k8s_bin_packing(request: Request):
             "bin_packing": optimizer.get_bin_packing_assessment(clusters=bp_clusters),
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.get("/api/finops/k8s/hibernation")
@@ -1137,7 +1137,7 @@ async def k8s_hibernation(request: Request):
             "hibernation": optimizer.get_hibernation_status(clusters=hib_clusters),
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @router.get("/api/finops/ai-tokens")
@@ -1183,7 +1183,7 @@ async def ai_token_tracking(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 

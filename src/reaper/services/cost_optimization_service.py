@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from reaper.collectors.providers.azure_collector import get_azure_collector
+from reaper.collectors.providers.generic import get_cloud_collector
 from reaper.engine.core.calculator import CostCalculator
 from reaper.engine.core.cost_optimizer import ComprehensiveCostOptimizer, ResourceMetrics
 from reaper.engine.models.resources import CloudResource, SessionLocal
@@ -400,7 +400,7 @@ class CostOptimizationService:
 
     def _analyze_azure_live(self, provider: str) -> list[dict[str, Any]]:
         """Run live Azure collector discovery and populate self.optimizer.recommendations."""
-        collector = get_azure_collector()
+        collector = get_cloud_collector(provider)
         resources: list[dict[str, Any]] = []
 
         # 1. VMs with per-VM telemetry

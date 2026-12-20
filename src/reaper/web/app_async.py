@@ -25,7 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from reaper.services.credential_service import get_credential_service
 from reaper.utils.error_handler import get_logger
 from reaper.web.compat import jsonify
-from reaper.web.deps import require_mutation_auth
+from reaper.web.deps import api_error_response, require_mutation_auth
 
 logger = get_logger(__name__)
 
@@ -69,6 +69,7 @@ from reaper.collectors.providers.azure_collector import (
     AzureCollector,
     get_azure_collector,
 )
+from reaper.collectors.providers.generic import get_cloud_collector
 from reaper.collectors.utils.auth_check import check_azure_status
 from reaper.engine.core.architect import AIArchitectManager, resolve_component_costs
 from reaper.engine.core.calculator import CostCalculator
@@ -693,8 +694,8 @@ _load_persisted_settings()
 
 
 def _run_collector(method_name: str, *args, **kwargs) -> Any:
-    """Helper to run AzureCollector methods in thread pool to avoid blocking event loop."""
-    c = get_azure_collector()
+    """Helper to run collector methods in thread pool to avoid blocking event loop."""
+    c = get_cloud_collector()
     method = getattr(c, method_name)
     return method(*args, **kwargs)
 
@@ -766,7 +767,7 @@ async def _get_cached_user_info(request: Request) -> tuple[str, str]:
     try:
 
         def _get_user_info():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_user_name(), c.get_subscription_name()
 
         user_name, sub_name = await asyncio.to_thread(_get_user_info)
@@ -883,7 +884,7 @@ async def switch_context(request: Request):
     try:
         active_provider, credentials = await asyncio.to_thread(_do_switch)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
     if active_provider is None:
         return jsonify(
@@ -1020,7 +1021,7 @@ async def get_dashboard_metrics(request: Request):
     try:
 
         def _get_real_metrics():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             # Fetch real metrics if available
             try:
                 idle_vms = c.get_idle_vms(cpu_threshold=5.0)
@@ -1261,7 +1262,7 @@ async def api_dashboard_finops_charts(request: Request, resource_group: str | No
     try:
 
         def _fetch_charts():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             budget = float(settings_state.get("budget_threshold", 1000.0))
             return c.get_finops_dashboard_snapshot(monthly_budget=budget, resource_group=resource_group)
 
@@ -1295,7 +1296,7 @@ async def api_dashboard_scopes(request: Request):
 
     try:
         def _fetch_scopes():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.get_resource_groups()
 
         scopes = await asyncio.to_thread(_fetch_scopes)
@@ -1335,16 +1336,17 @@ def auth_status_compat():
 @app.get("/api/rightsizing")
 async def get_rightsizing(request: Request):
     def _get_collector():
-        return get_azure_collector()
-
-    az = await asyncio.to_thread(_get_collector)
+        return get_cloud_collector()
 
     try:
+        az = await asyncio.to_thread(_get_collector)
         # ── Non-blocking Go engine call ──────────────────────────────────────
         # go_bridge.scan() first tries the resident HTTP bridge server on
         # :7070 (zero fork overhead); if the bridge is not running it falls
         # back to asyncio.create_subprocess_exec — still non-blocking.
-        go_data = await go_bridge.scan(subscription_id=az.subscription_id, provider="azure")
+        go_data = await go_bridge.scan(
+            subscription_id=az.subscription_id, provider=getattr(az, "provider", "azure")
+        )
         if not go_data:
             return JSONResponse(
                 status_code=500,
@@ -1363,7 +1365,7 @@ async def get_rightsizing(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @app.get("/api/scan")
@@ -1398,7 +1400,7 @@ async def scan(request: Request):
 
         return {"status": "success", "events": events, **formatted_results}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 async def _async_perform_subscription_scan(target_subs: list[str], events: list[dict]) -> dict:
@@ -1763,7 +1765,7 @@ async def get_prices(request: Request):
             )
         return {"status": "success", **result}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @app.get("/api/prices/status")
@@ -1779,7 +1781,7 @@ async def get_prices_filters(request: Request):
         filters = get_catalog_filters(provider)
         return {"status": "success", "provider": provider, **filters}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 @app.post("/api/prices/refresh")
@@ -1835,7 +1837,7 @@ async def export_bom(request: Request):
             headers={"Content-Disposition": "attachment; filename=Cloud_Reaper_BOM.pdf"},
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 
@@ -1878,7 +1880,7 @@ async def get_regional_prices(request: Request):
             )
 
         def _fetch_prices():
-            c = get_azure_collector()
+            c = get_cloud_collector()
             return c.fetch_regional_prices(sku, region)
 
         prices = await asyncio.to_thread(_fetch_prices)
@@ -1888,7 +1890,7 @@ async def get_regional_prices(request: Request):
             status_code=404, content={"status": "error", "message": "Price not found"}
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 
@@ -1918,7 +1920,7 @@ async def get_activity(request: Request):
         result = await asyncio.to_thread(_fetch_activity)
         return {"status": "success", "activity": result}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 
 

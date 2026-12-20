@@ -5,6 +5,7 @@ import datetime
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from reaper.web.deps import api_error_response
 from reaper.engine.core.cost_optimizer import (
     ComprehensiveCostOptimizer,
     Priority,
@@ -35,7 +36,7 @@ async def get_optimization_summary(request: Request):
         summary = cost_optimizer.generate_summary_report()
         return {"status": "success", "summary": summary}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/categories")
 async def get_optimization_categories(request: Request):
@@ -60,7 +61,7 @@ async def get_optimization_categories(request: Request):
 
         return {"status": "success", "categories": category_summary}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/priority/{priority}")
 async def get_optimization_by_priority(request: Request, priority):
@@ -87,7 +88,7 @@ async def get_optimization_by_priority(request: Request, priority):
             status_code=400, content={"status": "error", "message": f"Invalid priority: {priority}"}
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/resource/{resource_id}")
 async def get_resource_optimizations(request: Request, resource_id):
@@ -125,7 +126,7 @@ async def get_resource_optimizations(request: Request, resource_id):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/dashboard")
 async def get_optimization_dashboard(request: Request):
@@ -191,7 +192,7 @@ async def get_optimization_dashboard(request: Request):
 
         return {"status": "success", "dashboard": dashboard_data}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/executive-summary")
 async def get_executive_summary(request: Request):
@@ -205,7 +206,7 @@ async def get_executive_summary(request: Request):
         summary = cost_reporter.generate_executive_summary(period_enum, provider)
         return {"status": "success", "summary": summary}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/cost-optimization/report/generate")
 async def generate_cost_report(request: Request):
@@ -234,7 +235,7 @@ async def generate_cost_report(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/cost-optimization/report/download")
 async def download_cost_report(request: Request):
@@ -262,7 +263,7 @@ async def download_cost_report(request: Request):
             }
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.post("/api/cost-optimization/recommendation/track")
 async def track_recommendation_status(request: Request):
@@ -287,7 +288,7 @@ async def track_recommendation_status(request: Request):
             status_code=500, content={"status": "error", "message": "Failed to track status"}
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/implementation/progress")
 async def get_implementation_progress(request: Request):
@@ -296,7 +297,7 @@ async def get_implementation_progress(request: Request):
         progress = cost_reporter._get_implementation_progress()
         return {"status": "success", "progress": progress}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/trends")
 async def get_cost_trends(request: Request):
@@ -308,7 +309,7 @@ async def get_cost_trends(request: Request):
         }
         return {"status": "success", "trends_data": trends_data}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/category-analysis")
 async def get_category_analysis(request: Request):
@@ -317,7 +318,7 @@ async def get_category_analysis(request: Request):
         category_analysis = cost_reporter._generate_category_analysis()
         return {"status": "success", "category_analysis": category_analysis}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/risk-assessment")
 async def get_risk_assessment(request: Request):
@@ -326,7 +327,7 @@ async def get_risk_assessment(request: Request):
         risk_assessment = cost_reporter._generate_risk_assessment()
         return {"status": "success", "risk_assessment": risk_assessment}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 
 @router.get("/api/cost-optimization/next-steps")
 async def get_next_steps(request: Request):
@@ -335,5 +336,5 @@ async def get_next_steps(request: Request):
         next_steps = cost_reporter._generate_next_steps()
         return {"status": "success", "next_steps": next_steps}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return api_error_response(e)
 

@@ -33,6 +33,9 @@ indent-style = "space"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101"]
+# Provider-agnostic adapter keeps AzureCollector's signature for compatibility;
+# unused params are part of the interface contract.
+"src/reaper/collectors/providers/generic.py" = ["ARG002"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "src/reaper"]
