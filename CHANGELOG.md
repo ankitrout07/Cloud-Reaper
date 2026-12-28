@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Grafana Dashboard Export**: Added a ready-made Grafana dashboard (`grafana/dashboards/cloud-reaper.json`) visualizing `cloud_reaper_savings` metrics (totals, provider/action/resource breakdowns), node CPU/memory utilization, underutilized-node counts, and Pushgateway health. Served via `GET /api/v1/finops/grafana-dashboard` and downloadable from the Integrations page.
 - **Monitoring Compose Profile**: New optional `monitoring` profile in `docker-compose.yml` runs Prometheus + Pushgateway + Grafana with auto-provisioned datasource and dashboard (`grafana/provisioning/`, `docker/monitoring/prometheus.yml`). Prometheus telemetry env vars (`DATA_PUSHER_BACKEND`, `PROMETHEUS_PUSHGATEWAY_URL`, `PROMETHEUS_JOB_NAME`) are now wired into the app services.
 
+### 🕸️ Multi-Cloud Topology Visualizer
+- **Provider-Agnostic Topology**: New `src/reaper/engine/telemetry/topology.py` + `topology_router.py` build the Cytoscape.js graph from the `resources` snapshot for **Azure, AWS, GCP, and Kubernetes** — previously the visualizer only rendered Azure via the Go bridge. Hierarchy: provider root → scope (Azure resource group / AWS account / region / k8s namespace) → resource, plus `_reaper_edges` dependency edges. Endpoints: `GET /api/topology/graph?provider=` and `GET /api/topology/providers`.
+- **Diagram Export**: Topology page now exports **PNG, SVG (vector), and JSON** (raw graph data) in addition to the existing PNG button.
+- **Frontend**: dynamic per-provider layout roots, multi-cloud node coloring (EC2/GCE instances, EBS/persistent disks, S3/GCS buckets, RDS/Cloud SQL, pods), and copy updates noting the live scan remains Azure-only.
+
 ### 🔒 Credential Security Hardening
 - **Encryption at Rest**: New `src/reaper/security/credential_store.py` Fernet-encrypts `CloudConnection.credentials` before SQLite persistence (`enc:v1:` versioned payloads). Key via `REAPER_DATA_ENCRYPTION_KEY` or auto-generated `data/.reaper-master.key` (0600). Legacy plaintext rows pass through on read and re-encrypt on next save.
 - **Private Credential Files**: GCP service-account JSON and kubeconfig writes now use owner-only (0600) permissions via `write_private_file`; `credential_service` GCP temp files use `mkstemp` + `atexit`/`clear_credentials` cleanup.

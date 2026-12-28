@@ -143,9 +143,12 @@ def test_go_bridge_persistent_client():
     from reaper.integrations.go_bridge import _get_bridge_client
 
     async def _run():
+        from reaper.integrations.go_bridge import close_bridge_client
+
         client1 = await _get_bridge_client()
         client2 = await _get_bridge_client()
         assert client1 is client2
         assert not client1.is_closed
+        await close_bridge_client()
 
     asyncio.run(_run())

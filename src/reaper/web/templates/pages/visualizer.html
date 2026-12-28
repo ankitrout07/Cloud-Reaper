@@ -2,7 +2,7 @@
 
 {% block head %}
 <title>Infrastructure Topology — Cloud Reaper</title>
-<meta name="description" content="Real-time infrastructure topology visualizer. Explore your entire Azure cloud architecture as a directed, interactive graph powered by Cytoscape.js.">
+<meta name="description" content="Real-time multi-cloud infrastructure topology visualizer. Explore your Azure, AWS, GCP, and Kubernetes architecture as a directed, interactive graph powered by Cytoscape.js.">
 <link rel="preconnect" href="https://cdnjs.cloudflare.com">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 {% endblock %}
@@ -513,7 +513,7 @@
             </div>
             <div>
                 <h1 class="viz-title">Infrastructure Topology</h1>
-                <p class="viz-subtitle">Real-time Azure architecture graph — powered by Go Engine</p>
+                <p class="viz-subtitle">Multi-cloud architecture graph — Azure · AWS · GCP · Kubernetes</p>
             </div>
         </div>
 
@@ -540,6 +540,12 @@
                     <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
                 Export
+            </button>
+            <button class="btn-viz btn-viz-ghost" onclick="exportGraphSVG()" aria-label="Export SVG" title="Export as SVG (vector)">
+                SVG
+            </button>
+            <button class="btn-viz btn-viz-ghost" onclick="exportGraphJSON()" aria-label="Export JSON" title="Export graph data as JSON">
+                JSON
             </button>
             <button id="btn-scan" class="btn-viz btn-viz-primary" onclick="openScanModal()" aria-label="Live Scan">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -589,7 +595,7 @@
         <div class="viz-overlay" id="overlay-loading" role="status" aria-live="polite">
             <div class="spinner" aria-hidden="true"></div>
             <div class="overlay-title">Fetching topology…</div>
-            <div class="overlay-sub">Querying Go Engine at <span id="bridge-url-label"></span></div>
+            <div class="overlay-sub">Loading resource snapshot (Azure · AWS · GCP · Kubernetes)…</div>
         </div>
 
         <!-- Error overlay -->
@@ -660,7 +666,7 @@
                     <button class="ctrl-btn" type="button" onclick="closeScanModal()" aria-label="Close modal" style="width:28px;height:28px;">×</button>
                 </div>
                 <div class="scan-modal-body">
-                    <p class="overlay-sub" style="text-align:left; margin-bottom:16px;">Provide your Azure Service Principal credentials to perform a real-time topology scan.</p>
+                    <p class="overlay-sub" style="text-align:left; margin-bottom:16px;">Provide your Azure Service Principal credentials to perform a real-time scan. <em>Azure only</em> — AWS, GCP, and Kubernetes topologies render automatically from the stored resource snapshot.</p>
                     <form id="scan-form" onsubmit="submitScan(event)">
                         <div class="form-group">
                             <label for="scan-sub">Subscription ID (required)</label>
@@ -703,13 +709,14 @@
 // ── Configuration ──────────────────────────────────────────────────────
 // Use relative API proxy routes (served by FastAPI) instead of calling the
 // Go bridge directly. This works for remote clients, Docker, and HTTPS proxies.
-const TOPOLOGY_ENDPOINT = '/api/v1/topology/graph';
+const TOPOLOGY_ENDPOINT = '/api/topology/graph';
 const SCAN_ENDPOINT     = '/api/v1/topology/scan';
 const FETCH_TIMEOUT_MS  = 30_000; // Scans can take a bit longer
 
 // ── State ──────────────────────────────────────────────────────────────
 let cy = null;   // Cytoscape instance
 let isMockData = false;
+let lastElements = [];  // raw topology payload for JSON export
 
 // ── DOM refs ───────────────────────────────────────────────────────────
 const elCanvas       = document.getElementById('architecture-canvas');
@@ -727,23 +734,33 @@ const elScanModal    = document.getElementById('scan-modal');
 const elScanForm     = document.getElementById('scan-form');
 
 document.addEventListener('DOMContentLoaded', () => {
-    if (elBridgeLabel) elBridgeLabel.textContent = 'FastAPI proxy → Go bridge';
+    if (elBridgeLabel) elBridgeLabel.textContent = 'FastAPI → resource snapshot';
     initCytoscape([]);   // mount empty canvas immediately
     fetchAndRender();    // kick off data fetch
 });
 
+// Breadth-first layout roots: every node typed "cloud" (one per provider).
+function cloudRootSelector(elements) {
+    const ids = elements
+        .filter(el => el.data && el.data.type === 'cloud')
+        .map(el => '#' + el.data.id);
+    return ids.length ? ids.join(', ') : [];
+}
+
 // ── Node colour by type ────────────────────────────────────────────────
 function nodeColour(type) {
-    const t = (type || '').toLowerCase();
+    // Normalize separators so 'virtual_machines', 'VirtualMachine', and
+    // 'virtual-machine' all match the same rules.
+    const t = (type || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (t === 'cloud')                                    return { bg: '#1d4ed8', border: '#3b82f6', text: '#bfdbfe' };
-    if (t.includes('virtualmachine') || t === 'vm')       return { bg: '#166534', border: '#22c55e', text: '#bbf7d0' };
-    if (t.includes('disk') && t.includes('orphan'))       return { bg: '#991b1b', border: '#ef4444', text: '#fecaca' };
-    if (t.includes('disk'))                               return { bg: '#92400e', border: '#f59e0b', text: '#fde68a' };
-    if (t.includes('snapshot'))                           return { bg: '#4c1d95', border: '#a78bfa', text: '#ede9fe' };
-    if (t.includes('network') || t.includes('vnet'))      return { bg: '#0e7490', border: '#22d3ee', text: '#a5f3fc' };
-    if (t.includes('storage'))                            return { bg: '#1e3a5f', border: '#60a5fa', text: '#bfdbfe' };
-    if (t.includes('appservice') || t.includes('func'))   return { bg: '#5b21b6', border: '#8b5cf6', text: '#ddd6fe' };
-    if (t.includes('kubernetes') || t.includes('aks'))    return { bg: '#065f46', border: '#34d399', text: '#a7f3d0' };
+    if (t.includes('virtualmachine') || t.includes('instance') || t === 'vm') return { bg: '#166534', border: '#22c55e', text: '#bbf7d0' };
+    if (t.includes('orphan'))                             return { bg: '#991b1b', border: '#ef4444', text: '#fecaca' };
+    if (t.includes('disk') || t.includes('volume') || t.includes('snapshot')) return { bg: '#92400e', border: '#f59e0b', text: '#fde68a' };
+    if (t.includes('network') || t.includes('vnet') || t.includes('subnet')) return { bg: '#0e7490', border: '#22d3ee', text: '#a5f3fc' };
+    if (t.includes('storage') || t.includes('bucket') || t.includes('blob')) return { bg: '#1e3a5f', border: '#60a5fa', text: '#bfdbfe' };
+    if (t.includes('appservice') || t.includes('func') || t.includes('lambda')) return { bg: '#5b21b6', border: '#8b5cf6', text: '#ddd6fe' };
+    if (t.includes('kubernetes') || t.includes('aks') || t.includes('pod') || t.includes('node')) return { bg: '#065f46', border: '#34d399', text: '#a7f3d0' };
+    if (t.includes('sql') || t.includes('database') || t.includes('rds')) return { bg: '#7c2d12', border: '#fb923c', text: '#fed7aa' };
     return { bg: '#164e63', border: '#06b6d4', text: '#a5f3fc' };  // default — cyan
 }
 
@@ -764,7 +781,8 @@ function initCytoscape(elements) {
         layout: {
             name:           'breadthfirst',
             directed:       true,
-            roots:          elements.length ? ['#azure_cloud'] : [],
+            // One root per cloud provider present (cloud-azure, cloud-aws, …)
+            roots:          cloudRootSelector(elements),
             padding:        80,
             spacingFactor:  1.6,
             avoidOverlap:   true,
@@ -929,6 +947,7 @@ async function fetchAndRender() {
 
         const payload = await resp.json();
         const elements = payload.elements || [];
+        lastElements = elements;
 
         // Detect mock data (mock node IDs start with vm-prod, disk-prod, etc.)
         isMockData = elements.some(e => e.data?.id?.startsWith('vm-prod'));
@@ -942,7 +961,7 @@ async function fetchAndRender() {
         let msg = err.message;
         if (err.name === 'AbortError') msg = 'Request timed out after 10s.';
         if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
-            msg = `Cannot reach Go engine at ${GO_BRIDGE_URL}. Is the bridge running?`;
+            msg = 'Cannot reach the Cloud-Reaper API. Is the dashboard running?';
         }
         showOverlay('error', msg);
     }
@@ -1027,6 +1046,7 @@ async function submitScan(event) {
 
         const data = await resp.json();
         const elements = data.elements || [];
+        lastElements = elements;
         
         isMockData = false;
         renderGraph(elements, data.node_count ?? 0, data.edge_count ?? 0);
@@ -1038,26 +1058,58 @@ async function submitScan(event) {
         let msg = err.message;
         if (err.name === 'AbortError') msg = 'Scan timed out after 30s.';
         if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
-            msg = `Cannot reach Go engine at ${GO_BRIDGE_URL}.`;
+            msg = 'Cannot reach the Cloud-Reaper API for the live scan.';
         }
         showOverlay('error', msg);
     }
 }
 
 // ── Export functionality ───────────────────────────────────────────────
-function exportGraph() {
-    if (!cy) return;
-    // We use cy.jpg() since Cytoscape provides a solid white background by default for JPG
-    // or cy.png() with a specified background. Let's export as PNG with the dark background.
-    const b64 = cy.png({ bg: '#0a0e1a', full: true, scale: 2 });
-    
-    // Create an invisible download link
+function _downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = b64;
-    link.download = `cloud-reaper-topology-${new Date().toISOString().slice(0,10)}.png`;
+    link.href = url;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function _stamp() {
+    return new Date().toISOString().slice(0, 10);
+}
+
+function exportGraph() {
+    if (!cy) return;
+    const b64 = cy.png({ bg: '#0a0e1a', full: true, scale: 2 });
+    const link = document.createElement('a');
+    link.href = b64;
+    link.download = `cloud-reaper-topology-${_stamp()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+}
+
+function exportGraphSVG() {
+    if (!cy) return;
+    const svg = cy.svg({ full: true, scale: 2 });
+    _downloadBlob(
+        new Blob([svg], { type: 'image/svg+xml' }),
+        `cloud-reaper-topology-${_stamp()}.svg`
+    );
+}
+
+function exportGraphJSON() {
+    if (!lastElements.length) return;
+    const payload = {
+        exported_at: new Date().toISOString(),
+        elements: lastElements,
+    };
+    _downloadBlob(
+        new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+        `cloud-reaper-topology-${_stamp()}.json`
+    );
 }
 
 // ── Scan badge ─────────────────────────────────────────────────────────

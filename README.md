@@ -58,7 +58,7 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 | **🛒 Parallel Price Scraper** | Concurrent multi-service price scraper with pagination controls, page limits, and automatic retry-after parsing for HTTP 429 throttling |
 | **🔗 Persistent Pooled IPC Bridge** | Python-to-Go bridge backed by a singleton `httpx.AsyncClient` connection pool (max 10 conns, keepalive 30s) eliminating per-request connection overhead and redundant health checks |
 | **🚀 In-Memory Cache** | Thread-safe global memory caching (`threading.Lock`) with custom TTLs for sub-millisecond dashboard rendering |
-| **🕸️ Topology Visualizer** | Real-time interactive graph of cloud architecture powered by Cytoscape.js |
+| **🕸️ Topology Visualizer** | Multi-cloud interactive architecture graph (Azure · AWS · GCP · Kubernetes) built from the resource snapshot, with PNG/SVG/JSON export |
 | **🏷️ Hierarchical Virtual Tagging** | Builds nested logical metadata tags to map costs to internal business taxonomies without altering cloud tags |
 | **🧠 Unified AI/LLM Token Tracking** | Connects to AI providers (OpenAI, Google Gemini) to track generative AI billing alongside infrastructure costs |
 | **🏷️ Tag Health Score** | Automated audit of critical tags (`owner`, `project`) for 100% cost attribution |
@@ -1069,7 +1069,9 @@ When running the Go performance core in unified mode (`./bin/reaper-engine --mod
 | `POST` | `/scan` | Bridge | Concurrently scrape cloud resources and upsert directly into SQLite |
 | `GET` | `/prices` | Bridge | Query cloud retail pricing catalog |
 | `POST` | `/prices/parallel` | Bridge | Parallel price scraping with concurrency limits and HTTP 429 retry-after backoff |
-| `GET` / `POST` | `/api/v1/topology/*` | Topology | Infrastructure topology graph (`graph`) and discovery scan (`scan`) |
+| `GET` / `POST` | `/api/v1/topology/*` | Topology | Go-bridge topology graph + Azure live-scan (proxied) |
+| `GET` | `/api/topology/graph` | Topology | Provider-agnostic topology graph from the resource snapshot (`?provider=aws|azure|gcp|k8s`) |
+| `GET` | `/api/topology/providers` | Topology | Providers present in the snapshot with resource counts |
 | `ANY` | `/api/tasks/*` | Tasks | High-throughput asynchronous task manager |
 | `ANY` | `/api/ratelimit/*` | Rate Limiter | Distributed token-bucket rate limiter inspection and token reservation |
 | `POST` | `/api/rag/*` | Vector RAG | Vectorized document indexing and dense/sparse similarity search |

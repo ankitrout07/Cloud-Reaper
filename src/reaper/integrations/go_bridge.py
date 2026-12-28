@@ -36,12 +36,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import httpx
+
+logger = logging.getLogger(__name__)
 
 _BRIDGE_HOST = os.getenv("GO_BRIDGE_HOST", "127.0.0.1")
 _BRIDGE_PORT = int(os.getenv("REAPER_GO_BRIDGE_PORT") or os.getenv("GO_BRIDGE_PORT") or "7070")
@@ -85,12 +88,23 @@ async def _get_bridge_client() -> httpx.AsyncClient:
 
 
 async def close_bridge_client() -> None:
-    """Close the persistent Go bridge HTTP client if open."""
+    """Close the persistent Go bridge HTTP client if open.
+
+    The pooled client may hold connections bound to a different (already
+    closed) event loop — e.g. after an embedded server restart or in tests
+    that spin up multiple ASGI lifespans. A stale transport makes ``aclose``
+    raise ``RuntimeError: Event loop is closed``; swallow it so shutdown
+    never crashes, and always drop the reference so the next call rebuilds.
+    """
     global _bridge_client
     async with _get_bridge_lock():
-        if _bridge_client is not None and not _bridge_client.is_closed:
-            await _bridge_client.aclose()
+        client = _bridge_client
         _bridge_client = None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception:
+            logger.debug("go_bridge client close failed (stale event loop)", exc_info=True)
 
 
 def _repo_root() -> Path:
