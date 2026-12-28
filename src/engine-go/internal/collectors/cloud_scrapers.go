@@ -83,6 +83,15 @@ func (s *AWSScraper) ScanResources() ([]models.Resource, error) {
 					continue
 				}
 				tags := awsTagsToMap(inst.Tags)
+				edges := []string{}
+				for _, bdm := range inst.BlockDeviceMappings {
+					if bdm.Ebs != nil && bdm.Ebs.VolumeId != nil {
+						edges = append(edges, *bdm.Ebs.VolumeId)
+					}
+				}
+				if len(edges) > 0 {
+					tags["_reaper_edges"] = strings.Join(edges, ",")
+				}
 				name := *inst.InstanceId
 				if v, ok := tags["Name"]; ok {
 					name = v
@@ -109,7 +118,7 @@ func (s *AWSScraper) ScanResources() ([]models.Resource, error) {
 	volPager := ec2.NewDescribeVolumesPaginator(s.client, &ec2.DescribeVolumesInput{
 		Filters: []types.Filter{{
 			Name:   aws.String("status"),
-			Values: []string{"available"},
+			Values: []string{"available", string(types.VolumeStateInUse)},
 		}},
 	})
 	for volPager.HasMorePages() {
@@ -122,15 +131,20 @@ func (s *AWSScraper) ScanResources() ([]models.Resource, error) {
 				continue
 			}
 			tags := awsTagsToMap(vol.Tags)
+			attached := string(vol.State) == string(types.VolumeStateInUse)
+			volType := "OrphanedEBSVolume"
+			if attached {
+				volType = "EBSVolume"
+			}
 			resources = append(resources, models.Resource{
 				ID:            *vol.VolumeId,
 				Name:          *vol.VolumeId,
-				Type:          "OrphanedEBSVolume",
+				Type:          volType,
 				Region:        s.region,
 				Tags:          tags,
 				Active:        true,
 				IsProtected:   isAWSProtected(tags),
-				IsUnallocated: true,
+				IsUnallocated: !attached,
 				LastSeen:      now,
 				Provider:      ProviderAWS,
 				SKU:           string(vol.VolumeType),
@@ -327,7 +341,7 @@ func (a *AzureScraper) scanVMs(ctx context.Context) ([]models.Resource, error) {
 			usage := result.usage
 
 			tags := azureTagsToMap(vm.Tags)
-			
+
 			edges := []string{}
 			if vm.Properties != nil {
 				if vm.Properties.StorageProfile != nil {
@@ -395,13 +409,13 @@ func (a *AzureScraper) scanDisks(ctx context.Context) ([]models.Resource, error)
 			if disk == nil || disk.ID == nil || disk.Name == nil {
 				continue
 			}
-			
+
 			isOrphaned := disk.ManagedBy == nil
 			diskType := "ManagedDisk"
 			if isOrphaned {
 				diskType = "OrphanedDisk"
 			}
-			
+
 			tags := azureTagsToMap(disk.Tags)
 			resources = append(resources, models.Resource{
 				ID:            *disk.ID,
@@ -613,6 +627,15 @@ func (s *GCPScraper) scanInstances(ctx context.Context, now time.Time) ([]models
 				if tags == nil {
 					tags = map[string]string{}
 				}
+				edges := []string{}
+				for _, d := range inst.Disks {
+					if d != nil && d.Source != "" {
+						edges = append(edges, d.Source)
+					}
+				}
+				if len(edges) > 0 {
+					tags["_reaper_edges"] = strings.Join(edges, ",")
+				}
 				name := inst.Name
 				if name == "" {
 					name = fmt.Sprintf("%d", inst.Id)
@@ -653,22 +676,24 @@ func (s *GCPScraper) scanDisks(now time.Time) ([]models.Resource, error) {
 	for zone, scoped := range disks.Items {
 		region := gcpZoneToRegion(zone)
 		for _, disk := range scoped.Disks {
-			if len(disk.Users) > 0 {
-				continue
-			}
 			tags := disk.Labels
 			if tags == nil {
 				tags = map[string]string{}
 			}
+			attached := len(disk.Users) > 0
+			diskType := "OrphanedPersistentDisk"
+			if attached {
+				diskType = "PersistentDisk"
+			}
 			resources = append(resources, models.Resource{
 				ID:            disk.SelfLink,
 				Name:          disk.Name,
-				Type:          "OrphanedPersistentDisk",
+				Type:          diskType,
 				Region:        region,
 				Tags:          tags,
 				Active:        true,
 				IsProtected:   isGCPProtected(tags),
-				IsUnallocated: true,
+				IsUnallocated: !attached,
 				LastSeen:      now,
 				Provider:      ProviderGCP,
 				SKU:           disk.Type,

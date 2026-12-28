@@ -145,12 +145,20 @@ def scope_for(  # noqa: PLR0911 - per-provider grouping branches
 # ---------------------------------------------------------------------------
 
 
+def _stub_label(resource_id: str) -> str:
+    """Human-friendly label for a referenced-but-not-inventoried resource."""
+    tail = resource_id.rstrip("/").rsplit("/", 1)[-1]
+    return tail or resource_id
+
+
 def build_elements(resources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert resource dicts into Cytoscape elements (nodes + edges)."""
     elements: list[dict[str, Any]] = []
     roots: dict[str, bool] = {}
     scopes: dict[str, dict[str, str]] = {}
     seen_ids: set[str] = set()
+    pending_deps: list[tuple[str, str, str, list[str]]] = []
+    stub_ids: set[str] = set()
 
     def node(node_id: str, label: str, ntype: str, **extra: Any) -> dict[str, Any]:
         data: dict[str, Any] = {"id": node_id, "label": label, "type": ntype, "kind": "node"}
@@ -160,6 +168,14 @@ def build_elements(resources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     def edge(edge_id: str, source: str, target: str) -> dict[str, Any]:
         return {"data": {"id": edge_id, "source": source, "target": target, "kind": "edge"}}
 
+    def ensure_scope(scope_id: str, label: str, scope_type: str, root_id: str) -> None:
+        if scope_id in scopes:
+            return
+        scopes[scope_id] = {"label": label, "type": scope_type}
+        elements.append(node(scope_id, label, scope_type))
+        if root_id in roots:
+            elements.append(edge(f"edge-{scope_id}-root", scope_id, root_id))
+
     for res in resources:
         rid = str(res.get("id") or "")
         if not rid or rid in seen_ids:
@@ -168,6 +184,7 @@ def build_elements(resources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
         provider = str(res.get("provider") or "unknown").lower()
         rtype = str(res.get("resource_type") or _attrs(res).get("type") or "resource")
+        region = str(res.get("region") or "")
 
         # Provider root
         root_id = f"cloud-{provider}"
@@ -183,10 +200,7 @@ def build_elements(resources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
         # Scope node
         scope_id, scope_label, scope_type = scope_for(provider, res)
-        if scope_id not in scopes:
-            scopes[scope_id] = {"label": scope_label, "type": scope_type}
-            elements.append(node(scope_id, scope_label, scope_type))
-            elements.append(edge(f"edge-{scope_id}-root", scope_id, root_id))
+        ensure_scope(scope_id, scope_label, scope_type, root_id)
 
         # Resource node
         elements.append(
@@ -200,11 +214,35 @@ def build_elements(resources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         elements.append(edge(f"edge-parent-{rid}", rid, scope_id))
 
-        # Dependency edges (e.g. Azure VM → disks/NICs)
+        # Defer dependency edges until all resource ids are known so missing
+        # targets can be materialized as stub nodes below.
         edges_str = _tags(res).get("_reaper_edges") or ""
-        for target in (t.strip() for t in str(edges_str).split(",") if t.strip()):
-            if target != rid:
-                elements.append(edge(f"edge-dep-{rid}-{target}", rid, target))
+        targets = [t.strip() for t in str(edges_str).split(",") if t.strip()]
+        if targets:
+            pending_deps.append((rid, provider, region, targets))
+
+    # Dependency edges. Targets absent from the inventory (e.g. Azure NICs and
+    # disks that scrapers reference but don't list) become "Referenced" stub
+    # nodes scoped like the source so the relationship still renders.
+    for src_id, provider, region, targets in pending_deps:
+        for target in targets:
+            if target == src_id:
+                continue
+            if target not in seen_ids and target not in stub_ids:
+                stub_ids.add(target)
+                stub_res = {
+                    "id": target,
+                    "provider": provider,
+                    "region": region,
+                    "cost_attributes": {},
+                }
+                scope_id, scope_label, scope_type = scope_for(provider, stub_res)
+                ensure_scope(scope_id, scope_label, scope_type, f"cloud-{provider}")
+                elements.append(
+                    node(target, _stub_label(target), "Referenced", region=region or None)
+                )
+                elements.append(edge(f"edge-parent-{target}", target, scope_id))
+            elements.append(edge(f"edge-dep-{src_id}-{target}", src_id, target))
 
     return elements
 

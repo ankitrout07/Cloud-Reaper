@@ -130,7 +130,7 @@ class BuildElementsTestCase(unittest.TestCase):
         self.assertEqual(len(rg_nodes), 1)
 
         # Every resource node has a parent edge to a scope
-        resource_nodes = {n["id"] for n in nodes if n.get("type") not in ("cloud", "ResourceGroup", "Region", "Account", "Namespace", "Cluster", "Project")}
+        resource_nodes = {n["id"] for n in nodes if n.get("type") not in ("cloud", "ResourceGroup", "Region", "Account", "Namespace", "Cluster", "Project", "Referenced")}
         self.assertTrue(resource_nodes.issubset({e["source"] for e in edges if e["id"].startswith("edge-parent-")}))
 
         nodes_n, edges_n = count_elements(elements)
@@ -155,6 +155,35 @@ class BuildElementsTestCase(unittest.TestCase):
         ]
         self.assertEqual(len(dep_edges), 2)
         self.assertTrue(all(e["source"].endswith("/vm") for e in dep_edges))
+
+    def test_missing_dep_target_becomes_referenced_stub(self):
+        # Azure NICs/disks are referenced via _reaper_edges but not scanned
+        # as resources — they should render as stub nodes, not dangle.
+        resources = [
+            _res(
+                "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+                "azure",
+                "VirtualMachine",
+                attrs={"name": "vm", "tags": {"_reaper_edges": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic1"}},
+            ),
+        ]
+        elements = build_elements(resources)
+        nodes = {e["data"]["id"]: e["data"] for e in elements if not e["data"].get("source")}
+        nic_id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic1"
+        self.assertIn(nic_id, nodes)
+        self.assertEqual(nodes[nic_id]["type"], "Referenced")
+        self.assertEqual(nodes[nic_id]["label"], "nic1")
+        # Stub is parented into the same resource group scope as the VM
+        parent_edges = [
+            e["data"] for e in elements
+            if e["data"].get("id") == f"edge-parent-{nic_id}"
+        ]
+        self.assertEqual(parent_edges[0]["target"], "azure:rg:rg")
+        dep = [
+            e["data"] for e in elements
+            if e["data"].get("id") == f"edge-dep-/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-{nic_id}"
+        ]
+        self.assertEqual(len(dep), 1)
 
     def test_dedup_and_empty(self):
         dup = _res("r1", "aws", "EC2Instance", region="us-east-1")
