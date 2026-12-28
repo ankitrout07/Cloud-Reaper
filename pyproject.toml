@@ -36,6 +36,9 @@ indent-style = "space"
 # Provider-agnostic adapter keeps AzureCollector's signature for compatibility;
 # unused params are part of the interface contract.
 "src/reaper/collectors/providers/generic.py" = ["ARG002"]
+# Pricing rule lambdas share a uniform (attrs, sku) signature; individual
+# estimators only use the params they need.
+"src/reaper/engine/core/iac_estimator.py" = ["ARG005"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "src/reaper"]

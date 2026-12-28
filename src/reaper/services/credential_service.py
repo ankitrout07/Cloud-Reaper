@@ -5,11 +5,57 @@ This service manages cloud provider credentials globally across the application,
 ensuring consistent access to real cloud provider data without simulated fallbacks.
 """
 
+import atexit
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
+from reaper.security.credential_store import mask_credentials
+
 logger = logging.getLogger(__name__)
+
+# Temp files written for GOOGLE_APPLICATION_CREDENTIALS — removed on exit
+# and when GCP credentials are cleared.
+_gcp_cred_files: list[str] = []
+
+
+def _cleanup_gcp_cred_files() -> None:
+    for path in _gcp_cred_files:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    _gcp_cred_files.clear()
+
+
+atexit.register(_cleanup_gcp_cred_files)
+
+
+def _audit_credential_event(provider: str, event: str, detail: str = "") -> None:
+    """Best-effort ActionLog entry for credential lifecycle events."""
+    try:
+        import json as _json
+
+        from reaper.engine.models.resources import ActionLog, SessionLocal
+
+        db = SessionLocal()
+        try:
+            db.add(
+                ActionLog(
+                    resource_id=None,
+                    action_type="CREDENTIAL_EVENT",
+                    status="SUCCESS",
+                    details=_json.dumps(
+                        {"provider": provider, "event": event, "detail": detail}
+                    ),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.warning(f"credential audit write failed: {exc}")
 
 
 class CredentialService:
@@ -80,6 +126,7 @@ class CredentialService:
             self._credentials[provider.lower()] = credentials
             self._set_environment_variables(provider, credentials)
             logger.info(f"Credentials set for provider: {provider}")
+            _audit_credential_event(provider.lower(), "SET")
             return True
         except Exception as e:
             logger.error(f"Failed to set credentials for {provider}: {e}")
@@ -103,14 +150,25 @@ class CredentialService:
         elif provider == "gcp":
             os.environ["GOOGLE_CLOUD_PROJECT"] = credentials["project_id"]
             if credentials.get("service_account_json"):
-                # Write service account JSON to temp file
+                # Write service account JSON to a private temp file (0600).
                 import json
                 import tempfile
 
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-                    json.dump(json.loads(credentials["service_account_json"]), f)
-                    temp_path = f.name
+                fd, temp_path = tempfile.mkstemp(
+                    suffix=".json", prefix="reaper_gcp_sa_"
+                )
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        json.dump(json.loads(credentials["service_account_json"]), f)
+                    Path(temp_path).chmod(0o600)
+                except Exception:
+                    try:
+                        Path(temp_path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
 
+                _gcp_cred_files.append(temp_path)
                 os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = temp_path
 
     def get_credentials(self, provider: str) -> dict[str, Any] | None:
@@ -151,8 +209,30 @@ class CredentialService:
         return False
 
     def get_all_providers(self) -> dict[str, dict[str, Any]]:
-        """Get all configured providers and their credentials."""
+        """Get all configured providers and their credentials.
+
+        .. warning::
+            Returns raw secrets.  Prefer :meth:`get_provider_status` for any
+            display/API use.
+        """
         return self._credentials.copy()
+
+    def get_provider_status(self) -> dict[str, dict[str, Any]]:
+        """Provider → status summary with secret values masked.
+
+        Safe to serialize into API responses or logs: secret fields are
+        replaced by ``mask_secret`` output, identifiers are preserved.
+        """
+        out: dict[str, dict[str, Any]] = {}
+        for provider, creds in self._credentials.items():
+            masked = mask_credentials(creds)
+            out[provider] = {
+                "configured": True,
+                "active": provider == self._active_provider,
+                "fields": sorted(creds.keys()),
+                "credentials": masked,
+            }
+        return out
 
     def validate_credentials(self, provider: str) -> dict[str, Any]:
         """
@@ -174,12 +254,17 @@ class CredentialService:
 
         try:
             if provider == "azure":
-                return self._validate_azure(credentials)
-            if provider == "aws":
-                return self._validate_aws(credentials)
-            if provider == "gcp":
-                return self._validate_gcp(credentials)
-            return {"valid": False, "message": f"Unknown provider: {provider}", "details": ""}
+                result = self._validate_azure(credentials)
+            elif provider == "aws":
+                result = self._validate_aws(credentials)
+            elif provider == "gcp":
+                result = self._validate_gcp(credentials)
+            else:
+                result = {"valid": False, "message": f"Unknown provider: {provider}", "details": ""}
+            _audit_credential_event(
+                provider.lower(), "VALIDATED", "ok" if result.get("valid") else "failed"
+            )
+            return result
         except Exception as e:
             logger.error(f"Credential validation failed for {provider}: {e}")
             return {"valid": False, "message": f"Validation failed: {e!s}", "details": ""}
@@ -341,8 +426,10 @@ class CredentialService:
             elif provider == "gcp":
                 for key in ["GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"]:
                     os.environ.pop(key, None)
+                _cleanup_gcp_cred_files()
 
             logger.info(f"Cleared credentials for provider: {provider}")
+            _audit_credential_event(provider, "CLEARED")
             return True
         return False
 

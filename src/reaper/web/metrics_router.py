@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from reaper.engine.models.resources import Resource, SessionLocal
 from reaper.engine.notifications.notifier import send_discord_alert, send_slack_alert
@@ -14,6 +15,61 @@ from reaper.engine.telemetry.metrics_analyzer import FinOpsTelemetryAnalyzer
 telemetry_router = APIRouter()
 # Points to internal standard Prometheus routing endpoints
 analyzer = FinOpsTelemetryAnalyzer(prometheus_url="http://localhost:9090")
+
+_DASHBOARD_REL_PATH = Path("grafana") / "dashboards" / "cloud-reaper.json"
+
+
+def _grafana_dashboard_path() -> Path | None:
+    """Locate the bundled Grafana dashboard JSON.
+
+    Walks up from this module looking for ``grafana/dashboards/cloud-reaper.json``
+    so the asset resolves both in a source checkout (repo root) and inside the
+    Docker image (``/app``), where ``grafana/`` is copied next to ``src/``.
+    """
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / _DASHBOARD_REL_PATH
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@telemetry_router.get("/api/v1/finops/grafana-dashboard")
+async def get_grafana_dashboard():
+    """Serve the ready-made Grafana dashboard JSON for import into Grafana."""
+    path = _grafana_dashboard_path()
+    if path is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "error",
+                "message": "Grafana dashboard asset not found (grafana/dashboards/cloud-reaper.json).",
+            },
+        )
+    return FileResponse(
+        path,
+        media_type="application/json",
+        filename="cloud-reaper-grafana-dashboard.json",
+    )
+
+
+@telemetry_router.get("/api/v1/finops/grafana-dashboard/dynamic")
+async def get_dynamic_grafana_dashboard(provider: str | None = None):
+    """Serve a Grafana dashboard JSON extended with per-provider sections
+    discovered from the live resource snapshot. ``?provider=azure,aws`` can
+    restrict which provider sections are generated."""
+    from reaper.engine.telemetry.grafana_dashboard import generate_dashboard
+
+    try:
+        dashboard = await asyncio.to_thread(generate_dashboard, provider)
+    except FileNotFoundError as e:
+        return JSONResponse(status_code=404, content={"status": "error", "message": str(e)})
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "message": f"Dashboard generation failed: {e!s}"},
+        )
+    return JSONResponse(content=dashboard)
 
 
 @telemetry_router.post("/api/v1/finops/telemetry-insights")

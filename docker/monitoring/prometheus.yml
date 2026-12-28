@@ -1,0 +1,18 @@
+# Prometheus scrape configuration for the Cloud-Reaper monitoring stack.
+# Scrapes the Pushgateway (where DataPusher writes cloud_reaper_* metrics)
+# and Prometheus itself. Node-level metrics (node_cpu_seconds_total,
+# node_memory_*) come from your own node exporter / kube-prometheus-stack —
+# add a scrape job for it here if it lives outside this compose network.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

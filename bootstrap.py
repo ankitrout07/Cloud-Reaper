@@ -12,6 +12,7 @@ Provides a rich argparse CLI with subcommands:
   python3 bootstrap.py web              # launch the FastAPI ASGI dashboard + all Go services
   python3 bootstrap.py clean            # remove build artefacts & caches
   python3 bootstrap.py pr-simulation    # run a PR cost delta simulation
+  python3 bootstrap.py iac-scan         # estimate IaC plan cost deltas (Terraform/ARM/CFN)
 
 Go microservices launched by 'web':
   reaper-engine    :7070  Core performance engine & scan bridge
@@ -683,6 +684,29 @@ def cmd_pr_simulation(args: argparse.Namespace) -> int:
     return result.returncode
 
 
+def cmd_iac_scan(args: argparse.Namespace) -> int:
+    """Estimate monthly cost deltas from a real IaC plan/template file."""
+    print(c("\n[iac-scan] IaC Cost Estimator\n", BOLD))
+    venv_dir, py_exe = _require_venv()
+    if py_exe is None:
+        return 1
+
+    env = merge_venv_into_environ(venv_dir)
+    env["PYTHONPATH"] = str((REPO_ROOT / "src").resolve())
+
+    extra = ["--iac-scan"]
+    if getattr(args, "file", None):
+        extra.append(args.file)
+
+    result = subprocess.run(
+        [py_exe, str(REPO_ROOT / "main.py"), *extra],
+        cwd=str(REPO_ROOT),
+        env=env,
+        check=False,
+    )
+    return result.returncode
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     """Full boot sequence: check → install → build → web (parallelised)."""
     print_banner()
@@ -910,6 +934,7 @@ examples:
   python3 bootstrap.py web                # start dashboard
   python3 bootstrap.py web --port 8080    # dashboard on custom port
   python3 bootstrap.py pr-simulation      # PR cost simulation
+  python3 bootstrap.py iac-scan plan.json # IaC cost delta estimate
   python3 bootstrap.py clean              # remove build artefacts & caches
   python3 bootstrap.py clean --venv       # also remove venv/
 """,
@@ -972,6 +997,17 @@ examples:
     p_pr = sub.add_parser("pr-simulation", help="Run a PR cost-delta simulation")
     p_pr.add_argument("file", nargs="?", default=None, help="Optional path to a dry-run plan file")
     p_pr.set_defaults(func=cmd_pr_simulation)
+
+    # ---- iac-scan ----
+    p_iac = sub.add_parser(
+        "iac-scan",
+        help="Estimate monthly cost deltas from a Terraform plan / ARM / CloudFormation file",
+    )
+    p_iac.add_argument(
+        "file",
+        help="Path to plan.json (terraform show -json), ARM/Bicep JSON, or CFN JSON/YAML",
+    )
+    p_iac.set_defaults(func=cmd_iac_scan)
 
     # ---- clean ----
     p_clean = sub.add_parser("clean", help="Remove bin/, caches, __pycache__ trees")

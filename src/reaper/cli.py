@@ -35,11 +35,53 @@ def print_banner(error_id=None):
         print("\n" + "=" * 50 + "\n")
 
 
+def run_iac_cost_estimate(plan_path: str) -> None:
+    """Estimate monthly cost deltas from a real IaC plan/template file.
+
+    Supports Terraform plan JSON (``terraform show -json``), ARM templates
+    (``az bicep build`` output), and CloudFormation JSON/YAML.
+    """
+    from pathlib import Path
+
+    from reaper.engine.core.iac_estimator import IacCostEstimator
+
+    path = Path(plan_path)
+    if not path.is_file():
+        print(f"[!] IaC plan file not found: {plan_path}")
+        return
+
+    print("\n" + "=" * 60)
+    print("📐 CLOUD-REAPER IaC COST ESTIMATOR")
+    print("=" * 60)
+    print(f"[*] Analyzing: {path}")
+
+    try:
+        estimate = IacCostEstimator().estimate_file(path)
+    except Exception as e:
+        print(f"[!] Failed to analyze IaC plan: {e}")
+        return
+
+    print("\n" + estimate.to_markdown() + "\n")
+
+
 def run_pr_simulation(target_file=None):
     """
     Parses dynamic infrastructure templates or dry-run files and simulates a Pull Request Cost delta report.
     Presents a high-fidelity Markdown table ideal for GitHub PR Comments.
+
+    When ``target_file`` points to a real IaC plan (Terraform plan JSON,
+    ARM/Bicep template, or CloudFormation JSON/YAML), performs a genuine
+    cost-delta estimate; otherwise falls back to the built-in demo dataset.
     """
+    from pathlib import Path
+
+    if target_file and Path(target_file).is_file():
+        run_iac_cost_estimate(target_file)
+        return
+
+    if target_file:
+        print(f"[!] Plan file not found: {target_file} — showing demo report instead")
+
     print("\n" + "=" * 60)
     print("📈 CLOUD-REAPER PULL REQUEST COST SIMULATOR")
     print("=" * 60)
@@ -261,6 +303,14 @@ def run_reaper():
                 provider = sys.argv[idx + 1]
 
         run_enhanced_finops_pipeline(provider=provider, lookback_days=lookback)
+        return
+
+    if len(sys.argv) > 1 and "--iac-scan" in sys.argv:
+        idx = sys.argv.index("--iac-scan")
+        if idx + 1 < len(sys.argv):
+            run_iac_cost_estimate(sys.argv[idx + 1])
+            return
+        print("[!] --iac-scan requires a plan/template file path")
         return
 
     if len(sys.argv) > 1 and "--pr-simulation" in sys.argv:

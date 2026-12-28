@@ -95,6 +95,9 @@ Cloud-Reaper employs a **Dual-Core Architecture** (FastAPI Python + Go Performan
 | **💼 Commitment Tracking** | Centralized tracking of Savings Plans and Reserved Instances across AWS and Azure |
 | **☸️ Kubernetes Agent** | Connection monitoring for container cost allocation and cluster bin-packing |
 | **📝 Audit Logging** | Persistent `ActionLog` and `ReapAction` records for remediation, kill-switch, and protection events (`/api/activity`) |
+| **📊 Grafana Dashboard Export** | Ready-made Grafana dashboard JSON (`grafana/dashboards/cloud-reaper.json`) with Prometheus/Pushgateway provisioning and an optional `monitoring` Docker Compose profile |
+| **📐 IaC Cost Estimation** | Shift-left cost deltas from real Terraform plan JSON, ARM/Bicep templates, and CloudFormation (`--iac-scan`, `POST /api/iac/estimate`) |
+| **✅ Interactive Approvals** | Slack Block Kit + Teams MessageCard approve/reject actions wired to the remediation pipeline (`/api/v1/finops/approvals`) |
 | **🔑 Encrypted Vault** | PBKDF2-HMAC-SHA256 (480K iterations) + Fernet (AES-128-CBC) encryption with Starlette session auto-lock TTL |
 
 ---
@@ -175,7 +178,9 @@ Cloud-Reaper/
 │   ├── Dockerfile.go           # Dedicated Go microservices container build
 │   ├── Dockerfile.windows      # Windows Server Core container build
 │   ├── docker-compose.yml      # Alternative Docker Compose manifest
-│   └── entrypoint.sh           # Container entrypoint & graceful service supervisor
+│   ├── entrypoint.sh           # Container entrypoint & graceful service supervisor
+│   └── monitoring/
+│       └── prometheus.yml      # Prometheus scrape config (Pushgateway) for monitoring profile
 ├── pyproject.toml              # Ruff, Mypy, Pytest configuration
 ├── requirements.txt            # Runtime dependencies (FastAPI, Socket.IO, Azure SDK, AI backends)
 ├── requirements-dev.txt        # Dev/CI dependencies (Ruff, Mypy, Pytest, Bandit, Safety)
@@ -185,6 +190,10 @@ Cloud-Reaper/
 │   ├── SECURITY_IAM_POLICIES.md # Security-first architecture & IAM policies
 │   ├── anomaly_explainer_enhancements.md # Anomaly detection documentation
 │   └── enhanced_rag_guide.md   # Advanced RAG implementation guide
+├── grafana/                    # Grafana dashboard assets
+│   ├── dashboards/
+│   │   └── cloud-reaper.json   # Ready-made FinOps dashboard (import or auto-provisioned)
+│   └── provisioning/           # Grafana datasource & dashboard auto-provisioning
 ├── src/
 │   ├── reaper/                 # Python Intelligence & Web Layer
 │   │   ├── cli.py              # CLI runner (scan, --metrics, --enhanced-pipeline, --pr-simulation)
@@ -446,7 +455,8 @@ python3 bootstrap.py
 | `web` | Launch FastAPI ASGI web dashboard + Go microservices | `python3 bootstrap.py web [--port 5001]` |
 | `scan` | Run the Azure FinOps CLI scan inside the virtual environment | `python3 bootstrap.py scan` |
 | `metrics` | Display live FinOps performance metrics | `python3 bootstrap.py metrics` |
-| `pr-simulation` | Run PR cost delta simulation for CI/CD pull request comments | `python3 bootstrap.py pr-simulation [plan.json]` |
+| `pr-simulation` | Run PR cost delta simulation for CI/CD pull request comments (real IaC estimate when given a plan file) | `python3 bootstrap.py pr-simulation [plan.json]` |
+| `iac-scan` | Estimate monthly cost deltas from a Terraform plan / ARM / CloudFormation file | `python3 bootstrap.py iac-scan plan.json` |
 | `clean` | Remove build artifacts, microservices binaries, and cache trees | `python3 bootstrap.py clean [--venv]` |
 
 > **Cross-Platform Assurance:** `bootstrap.py` is fully adapted for Windows (PowerShell / cmd.exe with UTF-8 console output and ANSI escapes), Linux (Ubuntu), and macOS (port 5001 defaults avoid macOS AirPlay Receiver port 5000 conflicts).
@@ -461,6 +471,10 @@ Cloud-Reaper implements a **"Blast Radius Paranoia"** security model by default:
 - **Dry-Run Mode**: Enabled by default - only reports recommendations without executing changes
 - **Explicit Orchestration**: Active remediation requires explicit configuration toggle
 - **Scoped Permissions**: Remediation uses separate IAM roles with minimal required permissions
+- **Credential Encryption at Rest**: `cloud_connections.credentials` (AWS keys, Azure client secrets, GCP service-account JSON) is Fernet-encrypted before hitting SQLite via `REAPER_DATA_ENCRYPTION_KEY` or an auto-generated `data/.reaper-master.key` (0600). Legacy plaintext rows decrypt transparently and re-encrypt on next save.
+- **Private Credential Files**: GCP service-account JSON and kubeconfig files are written with owner-only (0600) permissions and cleaned up on exit/credential clear.
+- **Credential Audit Trail**: Set / clear / validate events are recorded in `ActionLog` (`CREDENTIAL_EVENT`) for forensic review.
+- **Masked Provider Status**: `GET /api/settings/credentials/status`-adjacent surfaces use `get_provider_status()` — secret values are masked (`••••wxyz`) before reaching the UI.
 
 > **Important**: Cloud-Reaper will not execute any changes to your infrastructure by default. You must explicitly enable remediation and orchestration after reviewing recommendations.
 > 
@@ -492,6 +506,60 @@ python main.py --metrics --provider gcp
 - Cloud provider credentials must be configured in `.env` or environment variables
 - For Azure: Azure SDK must be installed (`pip install azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-storage azure-mgmt-monitor azure-mgmt-costmanagement`)
 - Metrics will fail gracefully with clear error messages if credentials are missing
+
+#### 📊 Grafana Dashboard Export
+
+Cloud-Reaper ships a ready-made **Grafana dashboard** (`grafana/dashboards/cloud-reaper.json`) visualizing pushed FinOps metrics — savings captured, savings by provider/action/resource, node CPU & memory utilization, underutilized-node counts, and Pushgateway health.
+
+**Option A — One-click download**: grab the JSON from `GET /api/v1/finops/grafana-dashboard` (or the **Integrations → Grafana Dashboards** card) and import it via **Grafana → Dashboards → New → Import**.
+
+**Option B — Fully provisioned stack** (Prometheus + Pushgateway + Grafana):
+
+```bash
+# 1. Enable Prometheus push in .env
+DATA_PUSHER_BACKEND=prometheus
+PROMETHEUS_PUSHGATEWAY_URL=pushgateway:9091   # compose service name
+PROMETHEUS_JOB_NAME=cloud-reaper
+
+# 2. Start the monitoring profile alongside the app
+docker compose --profile monitoring up -d
+
+# 3. Open Grafana at http://localhost:3000 (admin/admin — change via GRAFANA_ADMIN_PASSWORD)
+```
+
+The `monitoring` profile mounts `grafana/provisioning/` so the Prometheus datasource and the Cloud-Reaper dashboard are auto-registered — no manual import needed. Node CPU/memory panels expect a node exporter or kube-prometheus-stack scraping your cluster (same source as `FinOpsTelemetryAnalyzer`); add a scrape job to `docker/monitoring/prometheus.yml` if your nodes live outside the compose network.
+
+#### 📐 IaC Cost Scanning (Shift-Left FinOps)
+
+Cloud-Reaper estimates the monthly cost delta of infrastructure changes **before** they are applied — the same job Infracost does, built into the tool. `src/reaper/engine/core/iac_estimator.py` parses three formats and produces per-resource CREATE/UPDATE/DELETE/REPLACE cost breakdowns:
+
+| Format | How to produce the input |
+|---|---|
+| Terraform plan JSON | `terraform show -json tfplan.binaryplan > plan.json` |
+| ARM / Bicep template | `az bicep build --file main.bicep --outfile main.json` |
+| CloudFormation | `template.json` or `template.yaml` directly |
+
+```bash
+# CLI — prints a Markdown cost-delta table (paste into PR comments)
+python3 bootstrap.py iac-scan plan.json
+# or directly: python -m reaper.cli --iac-scan plan.json
+
+# HTTP API — JSON body or multipart file upload
+curl -X POST http://localhost:5001/api/iac/estimate \
+  -H 'Content-Type: application/json' \
+  -d '{"plan": <terraform-plan-json>}'
+```
+
+Pricing resolves through the local `CostCalculator` price book first, falling back to typical on-demand list-price tables for AWS/Azure/GCP compute, disks, databases, and app services. Resources with no matching rule are reported as **unpriced** rather than silently zeroed, so estimates stay honest. `--pr-simulation <file>` uses the same engine when handed a real plan file, so existing CI cost-gatekeeper workflows get genuine numbers automatically.
+
+#### ✅ Interactive Approvals (Slack / Teams)
+
+Remediation recommendations can be delivered as **actionable chat messages** instead of passive alerts. Create an approval via `POST /api/v1/finops/approvals` (or the `{id}/notify` endpoint to fan out to configured webhooks), and Cloud-Reaper posts:
+
+- **Slack** — Block Kit message with ✅ Approve / ❌ Reject buttons (`action_id`s `reaper_approve`/`reaper_reject`)
+- **Teams** — Office 365 connector `MessageCard` with `HttpPOST` actions
+
+Button clicks hit `/api/v1/finops/approvals/slack/interactions` (HMAC signature-verified via `SLACK_SIGNING_SECRET`) or `/api/v1/finops/approvals/teams`, which delegate to `decide_approval` — an atomic, token-gated decision path that executes the same `execute_reap` remediation used by `/api/finops/issues/remediate`, then writes `ActionLog`/`ReapAction` audit records. Approvals carry an unguessable token, expire after `REAPER_APPROVAL_TTL_SEC` (default 1h), and concurrent callbacks are guarded by a lock so a remediation can never run twice. Add `TEAMS_WEBHOOK_URL` in **Settings → Integrations** to enable the Teams channel.
 
 ### Manual Setup
 
@@ -1027,6 +1095,15 @@ When running the Go performance core in unified mode (`./bin/reaper-engine --mod
 |---|---|---|
 | `GET` | `/financial` | Financial intelligence dashboard |
 | `POST` | `/api/v1/finops/telemetry-insights` | Compute waste index analysis from Prometheus telemetry |
+| `GET` | `/api/v1/finops/grafana-dashboard` | Download the bundled Grafana FinOps dashboard JSON |
+| `POST` | `/api/iac/estimate` | Estimate monthly cost deltas from a Terraform plan / ARM / CloudFormation doc (JSON body or file upload) |
+| `GET` | `/api/iac/formats` | List supported IaC formats and how to produce them |
+| `POST` | `/api/v1/finops/approvals` | Create an interactive approval request (auth required) |
+| `GET` | `/api/v1/finops/approvals` | List pending approval requests |
+| `POST` | `/api/v1/finops/approvals/{id}/notify` | Push an approval to Slack/Teams webhooks (auth required) |
+| `POST` | `/api/v1/finops/approvals/decision` | Record an approve/reject decision (token-gated) |
+| `POST` | `/api/v1/finops/approvals/slack/interactions` | Slack Block Kit interaction callback |
+| `POST` | `/api/v1/finops/approvals/teams` | Teams MessageCard `HttpPOST` callback |
 | `POST` | `/api/finops/anomalies/triage` | AI-powered anomaly triage and playbook generation |
 | `GET` | `/api/finops/spot-prediction` | Spot interruption risk & GradientBoosting eviction prediction |
 | `GET` | `/api/finops/k8s/bin-packing` | Kubernetes/AKS node bin-packing efficiency assessment |

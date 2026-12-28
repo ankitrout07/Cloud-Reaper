@@ -899,9 +899,10 @@ async def switch_context(request: Request):
             }
         )
 
+    from reaper.security.credential_store import decrypt_credentials
     from reaper.web.routers.settings import _set_cloud_env
 
-    _set_cloud_env(provider, credentials)
+    _set_cloud_env(provider, decrypt_credentials(credentials))
     return jsonify(
         {
             "status": "success",
@@ -2176,6 +2177,8 @@ from reaper.web.routers.finops import router as finops_router
 from reaper.web.routers.resources import router as resources_router
 from reaper.web.routers.settings import router as settings_router
 from reaper.web.routers.vault import router as vault_router
+from reaper.web.approvals_router import approvals_router
+from reaper.web.iac_router import iac_router
 
 app.include_router(settings_router)
 app.include_router(vault_router)
@@ -2183,6 +2186,8 @@ app.include_router(financial_router)
 app.include_router(finops_router)
 app.include_router(resources_router)
 app.include_router(cost_optimization_router)
+app.include_router(approvals_router)
+app.include_router(iac_router)
 
 
 # ── Topology proxy routes ────────────────────────────────────────────────────

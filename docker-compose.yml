@@ -55,6 +55,12 @@ services:
       # Cache & Telemetry
       - REDIS_URL=redis://redis:6379/0
       - DRY_RUN_MODE=${DRY_RUN_MODE:-true}
+
+      # Prometheus telemetry push (used when DATA_PUSHER_BACKEND=prometheus)
+      # With the `monitoring` profile, set PROMETHEUS_PUSHGATEWAY_URL=pushgateway:9091
+      - DATA_PUSHER_BACKEND=${DATA_PUSHER_BACKEND:-local}
+      - PROMETHEUS_PUSHGATEWAY_URL=${PROMETHEUS_PUSHGATEWAY_URL:-localhost:9091}
+      - PROMETHEUS_JOB_NAME=${PROMETHEUS_JOB_NAME:-cloud-reaper}
     volumes:
       - ./data:/app/data
     depends_on:
@@ -280,8 +286,63 @@ services:
       - GO_ANOMALY_HOST=localhost
       - GO_ANOMALY_PORT=7076
       - DRY_RUN_MODE=${DRY_RUN_MODE:-true}
+      - DATA_PUSHER_BACKEND=${DATA_PUSHER_BACKEND:-local}
+      - PROMETHEUS_PUSHGATEWAY_URL=${PROMETHEUS_PUSHGATEWAY_URL:-localhost:9091}
+      - PROMETHEUS_JOB_NAME=${PROMETHEUS_JOB_NAME:-cloud-reaper}
     volumes:
       - ./data:/app/data
+    networks:
+      - reaper-net
+
+  # ----------------------------------------------------------------------------
+  # 11. Monitoring Stack (optional — docker compose --profile monitoring up -d)
+  #     Prometheus scrapes the Pushgateway; Grafana auto-provisions the
+  #     Cloud-Reaper FinOps dashboard from ./grafana/.
+  # ----------------------------------------------------------------------------
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.53.0
+    container_name: cloud-reaper-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - reaper-net
+
+  pushgateway:
+    profiles: ["monitoring"]
+    image: prom/pushgateway:v1.9.0
+    container_name: cloud-reaper-pushgateway
+    restart: unless-stopped
+    ports:
+      - "9091:9091"
+    networks:
+      - reaper-net
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:11.2.0
+    container_name: cloud-reaper-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
     networks:
       - reaper-net
 
@@ -293,3 +354,7 @@ networks:
 volumes:
   redis-data:
     name: cloud-reaper-redis-data
+  prometheus-data:
+    name: cloud-reaper-prometheus-data
+  grafana-data:
+    name: cloud-reaper-grafana-data

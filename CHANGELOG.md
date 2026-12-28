@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] / Recent Updates
 
+### 📈 Observability
+- **Grafana Dashboard Export**: Added a ready-made Grafana dashboard (`grafana/dashboards/cloud-reaper.json`) visualizing `cloud_reaper_savings` metrics (totals, provider/action/resource breakdowns), node CPU/memory utilization, underutilized-node counts, and Pushgateway health. Served via `GET /api/v1/finops/grafana-dashboard` and downloadable from the Integrations page.
+- **Monitoring Compose Profile**: New optional `monitoring` profile in `docker-compose.yml` runs Prometheus + Pushgateway + Grafana with auto-provisioned datasource and dashboard (`grafana/provisioning/`, `docker/monitoring/prometheus.yml`). Prometheus telemetry env vars (`DATA_PUSHER_BACKEND`, `PROMETHEUS_PUSHGATEWAY_URL`, `PROMETHEUS_JOB_NAME`) are now wired into the app services.
+
+### 🔒 Credential Security Hardening
+- **Encryption at Rest**: New `src/reaper/security/credential_store.py` Fernet-encrypts `CloudConnection.credentials` before SQLite persistence (`enc:v1:` versioned payloads). Key via `REAPER_DATA_ENCRYPTION_KEY` or auto-generated `data/.reaper-master.key` (0600). Legacy plaintext rows pass through on read and re-encrypt on next save.
+- **Private Credential Files**: GCP service-account JSON and kubeconfig writes now use owner-only (0600) permissions via `write_private_file`; `credential_service` GCP temp files use `mkstemp` + `atexit`/`clear_credentials` cleanup.
+- **Audit Trail**: Credential SET/CLEARED/VALIDATED events recorded as `ActionLog` `CREDENTIAL_EVENT` rows.
+- **Masked Provider Status**: `CredentialService.get_provider_status()` returns secret-masked summaries safe for API/UI use; `get_all_providers()` documented as raw-secrets-only.
+
+### 🔔 Interactive Approvals
+- **Slack/Teams Approval Actions**: New `src/reaper/services/approvals.py` + `src/reaper/web/approvals_router.py` let FinOps recommendations be approved directly from chat. Slack messages use Block Kit Approve/Reject buttons; Teams uses Office 365 `MessageCard` `HttpPOST` actions. Decisions are token-gated, TTL-bound (`REAPER_APPROVAL_TTL_SEC`, default 1h), atomic under a lock (no double-execution), HMAC-verified for Slack (`SLACK_SIGNING_SECRET`), and execute the same `execute_reap` remediation + `ActionLog`/`ReapAction` audit path as `/api/finops/issues/remediate`.
+- **Approval API**: `POST/GET /api/v1/finops/approvals`, `POST /api/v1/finops/approvals/{id}/notify` (fans out to Slack+Teams webhooks), `POST /api/v1/finops/approvals/decision`, plus `/slack/interactions` and `/teams` platform callbacks. `TEAMS_WEBHOOK_URL` support added to Settings → Integrations.
+- **Multi-Cloud Provider Awareness**: Approvals carry an optional `provider` field (aws/azure/gcp/k8s) shown in Slack/Teams messages and used to route `execute_reap` to the right collector. AWS/GCP approvals now return structured `manual_action_required` results with console guidance instead of a bare error, since automated reaping is currently Azure-only (still gated by `ENABLE_REMEDIATION`/`DRY_RUN_MODE`).
+
+### 📐 IaC Cost Estimation (Shift-Left)
+- **Real IaC Plan Scanning**: New `src/reaper/engine/core/iac_estimator.py` estimates monthly cost deltas from actual infrastructure definitions — Terraform plan JSON (`terraform show -json`), ARM/Bicep templates, and CloudFormation JSON/YAML. Supports CREATE/UPDATE/DELETE/REPLACE actions, per-provider pricing rules (AWS/Azure/GCP compute, disks, databases, app services) with `CostCalculator` price-book lookups and list-price fallbacks, SKU extraction (incl. nested ARM attributes like `hardwareProfile.vmSize`), and honest "unpriced" flagging for unmatched resources.
+- **CLI + API**: `python3 bootstrap.py iac-scan plan.json` (new subcommand) and `--iac-scan`/`--pr-simulation <file>` in `reaper.cli`; `POST /api/iac/estimate` (JSON body or multipart upload) and `GET /api/iac/formats` in `iac_router.py`. `--pr-simulation` now produces genuine estimates when handed a real plan file instead of only the demo dataset.
+
 ### ☁️ Multi-Provider Web Tier
 - **Provider-Agnostic Collector Factory**: Added `get_cloud_collector()` and `GoBackedCollector` (`src/reaper/collectors/providers/generic.py`). AWS/GCP web-tier endpoints now resolve the active provider and serve inventory, regions, and monthly spend from the Go engine's normalized `resources` snapshot instead of failing with `AZURE_SUBSCRIPTION_ID` errors. Azure continues to use the live `AzureCollector`.
 - **Graceful Unconfigured State**: New `api_error_response()` helper returns `503 NOT_CONFIGURED` with a "connect a provider" message across all routers when cloud credentials are missing, replacing generic 500s.

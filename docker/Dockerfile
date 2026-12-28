@@ -60,6 +60,7 @@ ENV PATH="/app/bin:${PATH}"
 # Copy application source code and configuration
 COPY src/ ./src/
 COPY docs/ ./docs/
+COPY grafana/ ./grafana/
 COPY main.py bootstrap.py .env.example ./
 
 # Copy and set up container entrypoint

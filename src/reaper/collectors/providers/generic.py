@@ -331,9 +331,23 @@ class GoBackedCollector:
         return 0.0
 
     def execute_reap(self, resource_id: str, resource_type: str = "") -> dict:
+        console_hints = {
+            "aws": "AWS Console → EC2 → Instances / EBS → select resource → Terminate/Release",
+            "gcp": "GCP Console → Compute Engine → VM instances / Disks → select resource → Delete",
+        }
+        hint = console_hints.get(self.provider, "cloud provider console")
         return {
             "success": False,
-            "error": f"Reaping is not yet supported for provider '{self.provider}'",
+            "executed": False,
+            "manual_action_required": True,
+            "provider": self.provider,
+            "resource_id": resource_id,
+            "resource_type": resource_type,
+            "error": f"Automated reaping is not yet supported for provider '{self.provider}'",
+            "guidance": (
+                f"Approval recorded. To complete this action manually: {hint}. "
+                "Cloud-Reaper audits the decision via ActionLog."
+            ),
         }
 
 

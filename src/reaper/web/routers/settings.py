@@ -20,6 +20,10 @@ from reaper.engine.models.resources import (
     CloudConnection,
     SessionLocal,
 )
+from reaper.security.credential_store import (
+    encrypt_credentials,
+    write_private_file,
+)
 from reaper.services.credential_service import get_credential_service
 from reaper.utils.error_handler import get_logger
 from reaper.web.app_async import (
@@ -162,6 +166,7 @@ def handle_update_integrations(data):
     # Track separate URLs
     discord_url = data.get("discord_webhook_url")
     slack_url = data.get("slack_webhook_url")
+    teams_url = data.get("teams_webhook_url")
 
     if discord_url is not None:
         settings_state["discord_webhook_url"] = discord_url
@@ -170,6 +175,8 @@ def handle_update_integrations(data):
         settings_state["slack_webhook_url"] = slack_url
         if not settings_state.get("webhook_url"):
             settings_state["webhook_url"] = slack_url
+    if teams_url is not None:
+        settings_state["teams_webhook_url"] = teams_url
 
     # legacy compatibility if legacy webhook_url is passed directly
     if "webhook_url" in data:
@@ -245,12 +252,12 @@ async def connect_azure(request: Request):
 
 def _write_gcp_service_account_file(service_json: str) -> str:
     target = Path(tempfile.gettempdir()) / "cloud_reaper_gcp_credentials.json"
-    target.write_text(service_json)
+    write_private_file(target, service_json)
     return str(target)
 
 def _write_kubeconfig_file(kubeconfig: str) -> str:
     target = Path(tempfile.gettempdir()) / "cloud_reaper_kubeconfig.yaml"
-    target.write_text(kubeconfig)
+    write_private_file(target, kubeconfig)
     return str(target)
 
 def _set_cloud_env(provider: str, credentials: dict[str, Any]) -> None:
@@ -465,7 +472,7 @@ async def connect_cloud(request: Request):
                 conn = CloudConnection(
                     provider_type=provider,
                     connection_name=connection_name,
-                    credentials=credentials,
+                    credentials=encrypt_credentials(credentials),
                     is_active=True,
                 )
                 db.add(conn)
