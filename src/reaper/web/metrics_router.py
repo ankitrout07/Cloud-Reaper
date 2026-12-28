@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
-from reaper.engine.models.resources import Resource, SessionLocal
+from reaper.engine.models.resources import CloudResource, Resource, SessionLocal
 from reaper.engine.notifications.notifier import send_discord_alert, send_slack_alert
 from reaper.engine.telemetry.metrics_analyzer import FinOpsTelemetryAnalyzer
 
 telemetry_router = APIRouter()
 # Points to internal standard Prometheus routing endpoints
-analyzer = FinOpsTelemetryAnalyzer(prometheus_url="http://localhost:9090")
+analyzer = FinOpsTelemetryAnalyzer(
+    prometheus_url=os.getenv("PROMETHEUS_URL", "http://localhost:9090")
+)
 
 _DASHBOARD_REL_PATH = Path("grafana") / "dashboards" / "cloud-reaper.json"
 
@@ -78,6 +81,23 @@ async def get_telemetry_driven_insights():
     def _fetch_inventory():
         db = SessionLocal()
         try:
+            cloud_rows = db.query(CloudResource).all()
+            if cloud_rows:
+                items = []
+                for cr in cloud_rows:
+                    attrs = cr.cost_attributes or {}
+                    if attrs.get("dismissed"):
+                        continue
+                    tags = attrs.get("tags") or {}
+                    items.append(
+                        {
+                            "resource_id": cr.id,
+                            "private_ip": attrs.get("private_ip") or tags.get("private_ip") or "",
+                            "sku_size": attrs.get("sku") or tags.get("sku_size") or cr.resource_type or "Unknown",
+                            "monthly_cost": float(attrs.get("monthly_cost") or tags.get("monthly_cost") or 0.0),
+                        }
+                    )
+                return items
             resources = db.query(Resource).filter(Resource.active).all()
             return [
                 {
@@ -116,8 +136,27 @@ async def get_telemetry_driven_insights():
 @telemetry_router.post("/api/v1/finops/test-webhook")
 async def test_alert_webhook(payload: dict[str, Any] | None = None):
     data = payload or {}
-    platform = data.get("platform", "").lower()
-    webhook_url = data.get("webhook_url", "").strip()
+    platform = str(data.get("platform", "")).strip().lower()
+    webhook_url = str(data.get("webhook_url", "")).strip()
+
+    if not webhook_url:
+        if data.get("discord_webhook_url"):
+            platform = platform or "discord"
+            webhook_url = str(data.get("discord_webhook_url", "")).strip()
+        elif data.get("slack_webhook_url"):
+            platform = platform or "slack"
+            webhook_url = str(data.get("slack_webhook_url", "")).strip()
+        else:
+            from reaper.web.app_async import settings_state
+
+            slack_url = str(settings_state.get("slack_webhook_url") or os.getenv("SLACK_WEBHOOK_URL", "")).strip()
+            discord_url = str(settings_state.get("discord_webhook_url") or os.getenv("DISCORD_WEBHOOK_URL", "")).strip()
+            if slack_url:
+                platform = platform or "slack"
+                webhook_url = slack_url
+            elif discord_url:
+                platform = platform or "discord"
+                webhook_url = discord_url
 
     if not webhook_url:
         return JSONResponse(

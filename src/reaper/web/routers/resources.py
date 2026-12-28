@@ -646,6 +646,7 @@ def _persist_dismissal(resource_id: str, reason: str) -> bool:
             )
         except Exception as exc:  # audit log is best-effort; dismissal still counts
             logger.warning(f"dismiss audit log write failed for {resource_id}: {exc}")
+        sess.commit()
         return True
 
 
@@ -762,7 +763,7 @@ async def export_resources_csv(request: Request):
                         continue
 
                     # Determine category
-                    cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other")
+                    cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other_resources")
 
                     writer.writerow([
                         resource.id,
@@ -837,7 +838,7 @@ async def export_resources_json(request: Request):
                     if status_filter and attrs.get("status", "") != status_filter:
                         continue
 
-                    cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other")
+                    cat = _RESOURCE_TYPE_TO_CATEGORY.get(resource.resource_type.lower(), "other_resources")
                     resource_dict = {
                         "id": resource.id,
                         "name": attrs.get("name", ""),

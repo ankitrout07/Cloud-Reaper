@@ -55,9 +55,10 @@ services:
       # Cache & Telemetry
       - REDIS_URL=redis://redis:6379/0
       - DRY_RUN_MODE=${DRY_RUN_MODE:-true}
+      - REAPER_DATA_ENCRYPTION_KEY=${REAPER_DATA_ENCRYPTION_KEY:-}
 
-      # Prometheus telemetry push (used when DATA_PUSHER_BACKEND=prometheus)
-      # With the `monitoring` profile, set PROMETHEUS_PUSHGATEWAY_URL=pushgateway:9091
+      # Prometheus query & push endpoints (monitoring profile uses http://prometheus:9090)
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://prometheus:9090}
       - DATA_PUSHER_BACKEND=${DATA_PUSHER_BACKEND:-local}
       - PROMETHEUS_PUSHGATEWAY_URL=${PROMETHEUS_PUSHGATEWAY_URL:-localhost:9091}
       - PROMETHEUS_JOB_NAME=${PROMETHEUS_JOB_NAME:-cloud-reaper}
@@ -65,19 +66,19 @@ services:
       - ./data:/app/data
     depends_on:
       go-bridge:
-        condition: service_healthy
+        condition: service_started
       task-server:
-        condition: service_healthy
+        condition: service_started
       websocket-server:
-        condition: service_healthy
+        condition: service_started
       ratelimit-server:
-        condition: service_healthy
+        condition: service_started
       rag-server:
-        condition: service_healthy
+        condition: service_started
       calculator-server:
-        condition: service_healthy
+        condition: service_started
       anomaly-server:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     networks:
@@ -95,12 +96,11 @@ services:
     command: ["reaper-engine", "--mode", "serve", "--port", "7070"]
     ports:
       - "7070:7070"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7070/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
+    environment:
+      - DATABASE_URL=sqlite:////app/data/reaper.db
+      - REAPER_DATA_ENCRYPTION_KEY=${REAPER_DATA_ENCRYPTION_KEY:-}
+    volumes:
+      - ./data:/app/data
     networks:
       - reaper-net
 
@@ -116,12 +116,6 @@ services:
     command: ["taskserver", "-port", "7071"]
     ports:
       - "7071:7071"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7071/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -137,12 +131,6 @@ services:
     command: ["websocketserver", "-port", "7072"]
     ports:
       - "7072:7072"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7072/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -158,12 +146,6 @@ services:
     command: ["ratelimitserver", "-port", "7073"]
     ports:
       - "7073:7073"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7073/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -179,12 +161,6 @@ services:
     command: ["ragserver", "-port", "7074"]
     ports:
       - "7074:7074"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7074/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -200,12 +176,6 @@ services:
     command: ["calculatorserver", "-port", "7075"]
     ports:
       - "7075:7075"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7075/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -221,12 +191,6 @@ services:
     command: ["anomalyserver", "-port", "7076"]
     ports:
       - "7076:7076"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7076/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
     networks:
       - reaper-net
 
@@ -286,6 +250,8 @@ services:
       - GO_ANOMALY_HOST=localhost
       - GO_ANOMALY_PORT=7076
       - DRY_RUN_MODE=${DRY_RUN_MODE:-true}
+      - REAPER_DATA_ENCRYPTION_KEY=${REAPER_DATA_ENCRYPTION_KEY:-}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://localhost:9090}
       - DATA_PUSHER_BACKEND=${DATA_PUSHER_BACKEND:-local}
       - PROMETHEUS_PUSHGATEWAY_URL=${PROMETHEUS_PUSHGATEWAY_URL:-localhost:9091}
       - PROMETHEUS_JOB_NAME=${PROMETHEUS_JOB_NAME:-cloud-reaper}

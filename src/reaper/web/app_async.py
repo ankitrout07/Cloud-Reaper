@@ -1144,7 +1144,7 @@ async def api_architect_estimate(request: Request):
     try:
         # Both calls are synchronous (blocking HTTP + CPU work) — offload to thread pool
         def _run_estimate():
-            bp = architect_manager.generate_bluelogger.info(
+            bp = architect_manager.generate_blueprint(
                 user_prompt, provider, model_provider=model_provider
             )
             return resolve_component_costs(bp, provider, region)

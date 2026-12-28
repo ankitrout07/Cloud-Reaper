@@ -40,7 +40,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"database/sql"
 
 	"cloud-reaper/engine-go/internal/collectors"
 	"cloud-reaper/engine-go/internal/db"
@@ -163,13 +162,14 @@ func handleTopologyScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fall back to environment if not provided in body.
-	if req.SubscriptionID == "" {
-		req.SubscriptionID = os.Getenv("AZURE_SUBSCRIPTION_ID")
-	}
 	if req.Provider == "" {
 		req.Provider = "azure"
 	}
-	if req.SubscriptionID == "" || len(req.SubscriptionID) < 5 {
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "azure" && req.SubscriptionID == "" {
+		req.SubscriptionID = os.Getenv("AZURE_SUBSCRIPTION_ID")
+	}
+	if provider == "azure" && (req.SubscriptionID == "" || len(req.SubscriptionID) < 5) {
 		writeTopologyError(w, http.StatusBadRequest, "subscription_id is required (at least 5 chars)")
 		return
 	}
@@ -197,12 +197,25 @@ func handleTopologyScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ── Run live scan ──────────────────────────────────────────────────────
-	scraper := &collectors.AzureScraper{}
-	if err := scraper.Authenticate(map[string]string{
-		"subscription_id": req.SubscriptionID,
-	}); err != nil {
+	scraper, err := collectors.NewProvider(provider)
+	if err != nil {
+		writeTopologyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	creds := map[string]string{"provider": provider}
+	if req.SubscriptionID != "" {
+		creds["subscription_id"] = req.SubscriptionID
+	}
+	if stored, credErr := db.GetActiveCloudCredentials(provider); credErr == nil {
+		for k, v := range stored {
+			if s, ok := v.(string); ok && creds[k] == "" {
+				creds[k] = s
+			}
+		}
+	}
+	if err := scraper.Authenticate(creds); err != nil {
 		writeTopologyError(w, http.StatusUnauthorized,
-			fmt.Sprintf("Azure authentication failed: %v", err))
+			fmt.Sprintf("Cloud authentication failed: %v", err))
 		return
 	}
 
@@ -239,49 +252,68 @@ func handleTopologyScan(w http.ResponseWriter, r *http.Request) {
 
 // ── Graph builders ─────────────────────────────────────────────────────────
 
-// buildTopologyFromDB queries the local SQLite store.
+// buildTopologyFromDB queries the local SQLite store via db.GetAllResources so
+// it stays aligned with the CloudResource (resources) schema.
 func buildTopologyFromDB() ([]GraphElement, error) {
 	database, err := db.Connect()
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 
-	rows, err := database.Query("SELECT id, name, type, tags FROM resources")
+	resources, err := db.GetAllResources(database)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
-	defer rows.Close()
+	if len(resources) == 0 {
+		return nil, fmt.Errorf("no resources in DB")
+	}
 
-	root := GraphElement{Data: GraphData{
-		ID:    "azure_cloud",
-		Label: "Azure Cloud Sub",
-		Type:  "cloud",
-		Kind:  "node",
-	}}
-	elements := []GraphElement{root}
+	var elements []GraphElement
 	rgNodes := make(map[string]bool)
+	providerRoots := make(map[string]bool)
 
-	for rows.Next() {
-		var resID, resName, resType string
-		var tagsJSON sql.NullString
-		if err := rows.Scan(&resID, &resName, &resType, &tagsJSON); err != nil {
-			continue
+	for _, res := range resources {
+		provider := strings.ToLower(strings.TrimSpace(res.Provider))
+		rootID := "azure_cloud"
+		rootLabel := "Azure Cloud Sub"
+		switch provider {
+		case "aws":
+			rootID = "aws_cloud"
+			rootLabel = "AWS Account"
+		case "gcp":
+			rootID = "gcp_cloud"
+			rootLabel = "GCP Project"
+		case "k8s":
+			rootID = "k8s_cloud"
+			rootLabel = "Kubernetes Cluster"
 		}
-		var tags map[string]string
-		if tagsJSON.Valid && tagsJSON.String != "" {
-			json.Unmarshal([]byte(tagsJSON.String), &tags)
+		if !providerRoots[rootID] {
+			providerRoots[rootID] = true
+			elements = append(elements, GraphElement{Data: GraphData{
+				ID:    rootID,
+				Label: rootLabel,
+				Type:  "cloud",
+				Kind:  "node",
+			}})
 		}
 
-		label := resName
+		label := res.Name
 		if label == "" {
-			label = resID
+			label = res.ID
 		}
 		elements = append(elements,
-			GraphElement{Data: GraphData{ID: resID, Label: label, Type: resType, Kind: "node"}},
+			GraphElement{Data: GraphData{
+				ID:     res.ID,
+				Label:  label,
+				Type:   res.Type,
+				Kind:   "node",
+				Region: res.Region,
+				SKU:    res.SKU,
+			}},
 		)
-		
-		rgName := extractResourceGroup(resID)
-		parentID := "azure_cloud"
+
+		rgName := extractResourceGroup(res.ID)
+		parentID := rootID
 		if rgName != "" {
 			rgID := "rg-" + rgName
 			if !rgNodes[rgID] {
@@ -292,35 +324,33 @@ func buildTopologyFromDB() ([]GraphElement, error) {
 					Type:  "ResourceGroup",
 					Kind:  "node",
 				}})
-				// link RG to azure_cloud
 				elements = append(elements, GraphElement{Data: GraphData{
 					ID:     fmt.Sprintf("edge-%s", rgID),
 					Source: rgID,
-					Target: "azure_cloud",
+					Target: rootID,
 					Kind:   "edge",
 				}})
 			}
 			parentID = rgID
 		}
 
-		// Connect to parent (RG or azure_cloud)
 		elements = append(elements,
 			GraphElement{Data: GraphData{
-				ID:     fmt.Sprintf("edge-parent-%s", resID),
-				Source: resID,
+				ID:     fmt.Sprintf("edge-parent-%s", res.ID),
+				Source: res.ID,
 				Target: parentID,
 				Kind:   "edge",
 			}},
 		)
 
-		// Connect dependencies from _reaper_edges
-		if tags != nil {
-			if edgesStr, ok := tags["_reaper_edges"]; ok && edgesStr != "" {
-				for _, targetID := range strings.Split(edgesStr, ",") {
+		if res.Tags != nil {
+			if edgesPtr, ok := res.Tags["_reaper_edges"]; ok && edgesPtr != nil && *edgesPtr != "" {
+				for _, targetID := range strings.Split(*edgesPtr, ",") {
+					targetID = strings.TrimSpace(targetID)
 					if targetID != "" {
 						elements = append(elements, GraphElement{Data: GraphData{
-							ID:     fmt.Sprintf("edge-dep-%s-%s", resID, targetID),
-							Source: resID,
+							ID:     fmt.Sprintf("edge-dep-%s-%s", res.ID, targetID),
+							Source: res.ID,
 							Target: targetID,
 							Kind:   "edge",
 						}})
@@ -330,12 +360,6 @@ func buildTopologyFromDB() ([]GraphElement, error) {
 		}
 	}
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows: %w", err)
-	}
-	if len(elements) == 1 {
-		return nil, fmt.Errorf("no resources in DB")
-	}
 	return elements, nil
 }
 

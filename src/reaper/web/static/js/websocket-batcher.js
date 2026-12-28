@@ -41,12 +41,10 @@ class WebSocketBatchHandler {
         
         console.log(`[WebSocket Batch Handler] Processing ${count} batched messages for ${baseEvent}`);
         
-        // Process each message in the batch
-        messages.forEach((message, index) => {
-            // Emit individual message to maintain backward compatibility
-            this.socket.emit(baseEvent, message);
-            
-            // Also trigger any existing event handlers
+        // Process each message in the batch by dispatching browser CustomEvents
+        // so listeners attached to document receive them without echoing back
+        // to the Socket.IO server.
+        messages.forEach((message) => {
             const customEvent = new CustomEvent(baseEvent, { detail: message });
             document.dispatchEvent(customEvent);
         });
@@ -110,14 +108,21 @@ class WebSocketBatchHandler {
 let batchHandler = null;
 
 document.addEventListener('DOMContentLoaded', () => {
-    if (typeof io !== 'undefined') {
-        const socket = io();
-        
+    const socket = typeof window.__reaperEnsureSocket === 'function'
+        ? window.__reaperEnsureSocket()
+        : (typeof io !== 'undefined' ? io() : null);
+
+    if (socket) {
+        if (socket.connected) {
+            batchHandler = new WebSocketBatchHandler(socket);
+        }
         socket.on('connect', () => {
             console.log('[WebSocket Batch Handler] Connected to server');
-            batchHandler = new WebSocketBatchHandler(socket);
+            if (!batchHandler) {
+                batchHandler = new WebSocketBatchHandler(socket);
+            }
         });
-        
+
         socket.on('disconnect', () => {
             console.log('[WebSocket Batch Handler] Disconnected from server');
             if (batchHandler) {

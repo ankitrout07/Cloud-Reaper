@@ -77,12 +77,11 @@
     }
 
     function hookMetricSocket(state) {
-        const sock = window.__reaperEnsureSocket();
-        if (!sock || window.__reaperMetricHooked) {
+        if (window.__reaperMetricHooked) {
             return;
         }
-        window.__reaperMetricHooked = true;
-        sock.on('metric_update', function (payload) {
+        const handleMetricUpdate = function (payload) {
+            if (!payload || typeof payload !== 'object') return;
             const v = payload.value;
             const t = payload.time;
             if (state.computeChart) {
@@ -109,7 +108,15 @@
             if (thrEl) {
                 thrEl.innerText = String(Math.floor(v * 2.5));
             }
+        };
+        window.__reaperMetricHooked = true;
+        document.addEventListener('metric_update', function (ev) {
+            handleMetricUpdate(ev.detail);
         });
+        const sock = window.__reaperEnsureSocket();
+        if (sock) {
+            sock.on('metric_update', handleMetricUpdate);
+        }
     }
 
     function heatColors(values) {
@@ -412,30 +419,37 @@
 (function() {
     // Set up console log listener when socket is available
     function setupConsoleListener() {
+        if (window.__reaperConsoleHooked) {
+            return;
+        }
+        const handleLogMessage = function (msg) {
+            const output = document.getElementById('log-output');
+            if (!output || !msg || msg.data === undefined) return;
+
+            const logEntry = document.createElement('p');
+            const text = String(msg.data);
+
+            let colorClass = 'text-cyan-200';
+            if (text.includes('❌') || text.includes('error')) {
+                colorClass = 'text-red-400';
+            } else if (text.includes('✅') || text.includes('success')) {
+                colorClass = 'text-green-400';
+            } else if (text.includes('⚠️') || text.includes('warning')) {
+                colorClass = 'text-yellow-400';
+            }
+
+            logEntry.className = `log-line ${colorClass}`;
+            logEntry.innerText = `[${new Date().toLocaleTimeString()}] ${text}`;
+            output.appendChild(logEntry);
+            output.scrollTop = output.scrollHeight;
+        };
+        window.__reaperConsoleHooked = true;
+        document.addEventListener('new_log', function (ev) {
+            handleLogMessage(ev.detail);
+        });
         const sock = window.__reaperEnsureSocket ? window.__reaperEnsureSocket() : null;
-        if (sock && !window.__reaperConsoleHooked) {
-            window.__reaperConsoleHooked = true;
-            sock.on('new_log', function (msg) {
-                const output = document.getElementById('log-output');
-                if (!output) return;
-                
-                const logEntry = document.createElement('p');
-                
-                // Color-code based on log content
-                let colorClass = 'text-cyan-200';
-                if (msg.data.includes('❌') || msg.data.includes('error')) {
-                    colorClass = 'text-red-400';
-                } else if (msg.data.includes('✅') || msg.data.includes('success')) {
-                    colorClass = 'text-green-400';
-                } else if (msg.data.includes('⚠️') || msg.data.includes('warning')) {
-                    colorClass = 'text-yellow-400';
-                }
-                
-                logEntry.className = `log-line ${colorClass}`;
-                logEntry.innerText = `[${new Date().toLocaleTimeString()}] ${msg.data}`;
-                output.appendChild(logEntry);
-                output.scrollTop = output.scrollHeight;
-            });
+        if (sock) {
+            sock.on('new_log', handleLogMessage);
         }
     }
     

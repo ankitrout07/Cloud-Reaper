@@ -1310,15 +1310,183 @@ document.addEventListener('DOMContentLoaded', attachPricingCartListeners);
 document.addEventListener('htmx:afterSwap', attachPricingCartListeners);
 
 // --- Integrations (integrations.html) ---
+function escapeIntegrationHtml(value) {
+    const div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+}
+
 window.fetchTelemetryInsights = async () => {
+    const container = document.getElementById('telemetry-insights-list');
     try {
-        const response = await fetch('/api/v1/finops/telemetry-insights', { method: 'POST', headers: {'Content-Type': 'application/json'} });
+        const response = await fetch('/api/v1/finops/telemetry-insights', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'}
+        });
         const data = await response.json();
-        notify("Telemetry insights fetched successfully.", "success");
+        const recs = Array.isArray(data.recommendations) ? data.recommendations : [];
+        if (container) {
+            if (recs.length === 0) {
+                container.innerHTML = '<p class="text-xs text-gray-400">No active Prometheus waste insights found for the current inventory.</p>';
+            } else {
+                container.innerHTML = recs.map((rec) => {
+                    const id = escapeIntegrationHtml(rec.resource_id || rec.id || 'unknown');
+                    const sku = escapeIntegrationHtml(rec.sku_size || rec.type || '');
+                    const cpu = typeof rec.avg_cpu_percent === 'number' ? `${rec.avg_cpu_percent.toFixed(1)}% CPU` : '';
+                    const msg = escapeIntegrationHtml(rec.recommendation || rec.reason || rec.status || 'Optimization candidate');
+                    const savings = typeof rec.estimated_monthly_savings === 'number'
+                        ? `$${rec.estimated_monthly_savings.toFixed(2)}/mo`
+                        : '';
+                    return `<div class="p-3 rounded-lg bg-black/30 border border-cyan-500/20 flex justify-between items-center gap-4">
+                        <div class="min-w-0">
+                            <div class="text-xs font-bold text-white truncate">${id}</div>
+                            <div class="text-[11px] text-gray-400">${[sku, cpu, msg].filter(Boolean).join(' · ')}</div>
+                        </div>
+                        ${savings ? `<span class="text-xs font-black text-green-400 shrink-0">${savings}</span>` : ''}
+                    </div>`;
+                }).join('');
+            }
+        }
+        notify(`Telemetry insights synced (${recs.length} recommendation${recs.length === 1 ? '' : 's'}).`, 'success');
     } catch (e) {
+        if (container) {
+            container.innerHTML = '<p class="text-xs text-red-400">Failed to query Prometheus telemetry insights.</p>';
+        }
         notify("Error fetching telemetry.", "error");
     }
 };
+
+window.toggleK8sAgent = async (checkbox) => {
+    const enabled = Boolean(checkbox && checkbox.checked);
+    try {
+        localStorage.setItem('reaper_k8s_agent_enabled', enabled ? 'true' : 'false');
+        if (enabled) {
+            const resp = await fetch('/api/finops/k8s/bin-packing');
+            if (resp.ok) {
+                notify('Kubernetes FinOps agent enabled.', 'success');
+                return;
+            }
+        }
+        notify(enabled ? 'Kubernetes agent enabled (awaiting cluster telemetry).' : 'Kubernetes agent disabled.', 'info');
+    } catch (e) {
+        console.error('[ui-interactions] toggleK8sAgent error:', e);
+        notify('Could not reach Kubernetes telemetry endpoint.', 'error');
+    }
+};
+
+function parseAdhocTelemetryJson(payload) {
+    const cpuValues = [];
+    let targets = 0;
+
+    if (payload && payload.data && Array.isArray(payload.data.result)) {
+        targets = payload.data.result.length;
+        payload.data.result.forEach((series) => {
+            if (Array.isArray(series.value) && series.value.length >= 2) {
+                const v = Number(series.value[1]);
+                if (!Number.isNaN(v)) cpuValues.push(v);
+            } else if (Array.isArray(series.values)) {
+                series.values.forEach((pair) => {
+                    const v = Number(pair && pair[1]);
+                    if (!Number.isNaN(v)) cpuValues.push(v);
+                });
+            }
+        });
+    } else if (Array.isArray(payload)) {
+        targets = payload.length;
+        payload.forEach((item) => {
+            if (item && typeof item === 'object') {
+                const v = Number(item.cpu ?? item.cpu_percent ?? item.avg_cpu ?? item.value);
+                if (!Number.isNaN(v)) cpuValues.push(v);
+            }
+        });
+    } else if (payload && typeof payload === 'object') {
+        const list = payload.targets || payload.activeTargets || payload.panels || payload.metrics || [];
+        if (Array.isArray(list)) {
+            targets = list.length;
+            list.forEach((item) => {
+                if (item && typeof item === 'object') {
+                    const v = Number(item.cpu ?? item.cpu_percent ?? item.avg_cpu ?? item.value);
+                    if (!Number.isNaN(v)) cpuValues.push(v);
+                }
+            });
+        }
+        if (targets === 0) targets = Object.keys(payload).length;
+    }
+
+    const avgCpu = cpuValues.length
+        ? cpuValues.reduce((acc, v) => acc + v, 0) / cpuValues.length
+        : 0;
+    const normalizedCpu = avgCpu <= 1 && avgCpu > 0 ? avgCpu * 100 : avgCpu;
+    const wastePct = cpuValues.length ? Math.max(0, Math.min(100, 100 - normalizedCpu)) : 0;
+
+    return {
+        targets,
+        avgCpu: Math.round(normalizedCpu * 10) / 10,
+        wastePct: Math.round(wastePct * 10) / 10,
+    };
+}
+
+function initIntegrationsHandlers() {
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const dropText = document.getElementById('drop-zone-text');
+    const statsPanel = document.getElementById('upload-stats-panel');
+
+    const k8sToggle = document.querySelector('input[onchange*="toggleK8sAgent"]');
+    if (k8sToggle) {
+        k8sToggle.checked = localStorage.getItem('reaper_k8s_agent_enabled') === 'true';
+    }
+
+    if (!dropZone || !fileInput || dropZone.dataset.bound === 'true') {
+        return;
+    }
+    dropZone.dataset.bound = 'true';
+
+    const handleFile = (file) => {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            try {
+                const parsed = JSON.parse(String(ev.target.result || '{}'));
+                const summary = parseAdhocTelemetryJson(parsed);
+                const elTargets = document.getElementById('stat-targets');
+                const elCpu = document.getElementById('stat-cpu');
+                const elWaste = document.getElementById('stat-waste');
+                if (elTargets) elTargets.textContent = String(summary.targets);
+                if (elCpu) elCpu.textContent = `${summary.avgCpu}%`;
+                if (elWaste) elWaste.textContent = `${summary.wastePct}%`;
+                if (statsPanel) statsPanel.style.display = 'block';
+                if (dropText) dropText.textContent = `Loaded ${file.name} (${summary.targets} targets analyzed)`;
+                notify(`Parsed ${file.name} telemetry JSON.`, 'success');
+            } catch (err) {
+                notify(`Invalid JSON telemetry file: ${err.message}`, 'error');
+            }
+        };
+        reader.readAsText(file);
+    };
+
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = '#00f3ff';
+    });
+    dropZone.addEventListener('dragleave', () => {
+        dropZone.style.borderColor = 'rgba(0, 243, 255, 0.3)';
+    });
+    dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = 'rgba(0, 243, 255, 0.3)';
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        handleFile(file);
+    });
+    fileInput.addEventListener('change', (e) => {
+        const file = e.target && e.target.files && e.target.files[0];
+        handleFile(file);
+    });
+}
+
+document.addEventListener('DOMContentLoaded', initIntegrationsHandlers);
+document.addEventListener('htmx:afterSwap', initIntegrationsHandlers);
 
 window.openWebhookModal = (type) => {
     const modal = document.getElementById('webhook-modal');
@@ -1425,7 +1593,10 @@ window.testWebhook = async () => {
     }
     
     try {
-        const payload = {};
+        const payload = {
+            platform: type,
+            webhook_url: webhookUrl,
+        };
         if (type === 'discord') {
             payload.discord_webhook_url = webhookUrl;
         } else if (type === 'slack') {

@@ -245,9 +245,9 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate provider
-	validProviders := map[string]bool{"azure": true, "aws": true, "gcp": true}
+	validProviders := map[string]bool{"azure": true, "aws": true, "gcp": true, "k8s": true}
 	if !validProviders[strings.ToLower(req.Provider)] {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid provider: %s (must be azure, aws, or gcp)", req.Provider))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid provider: %s (must be azure, aws, gcp, or k8s)", req.Provider))
 		return
 	}
 

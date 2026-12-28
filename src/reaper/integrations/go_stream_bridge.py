@@ -38,8 +38,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-_BRIDGE_PORT = int(os.getenv("REAPER_GO_BRIDGE_PORT", "7070"))
-_BRIDGE_BASE = f"http://127.0.0.1:{_BRIDGE_PORT}"
+_BRIDGE_HOST = os.getenv("GO_BRIDGE_HOST", "127.0.0.1")
+_BRIDGE_PORT = int(os.getenv("REAPER_GO_BRIDGE_PORT") or os.getenv("GO_BRIDGE_PORT", "7070"))
+_BRIDGE_BASE = f"http://{_BRIDGE_HOST}:{_BRIDGE_PORT}"
 _STREAM_BASE = f"{_BRIDGE_BASE}/stream"
 _TIMEOUT = float(os.getenv("REAPER_GO_BRIDGE_TIMEOUT", "30"))
 

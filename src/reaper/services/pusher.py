@@ -79,22 +79,37 @@ class DataPusher:
         This stores savings records in the cost_history table for tracking.
         """
         try:
-            from reaper.engine.models.resources import CostHistory, SessionLocal
+            import json
+            from reaper.engine.models.resources import ActionLog, CostHistory, SessionLocal
 
             session = SessionLocal()
             try:
-                # Create a cost history entry for the savings
+                now_utc = datetime.now(UTC)
+                # CostHistory.resource_id has a foreign key to legacy_resources.id;
+                # store NULL unless an existing resource_id was provided, and keep
+                # provider/reason metadata in ActionLog.
                 savings_record = CostHistory(
-                    resource_id=resource_id or f"savings_{provider}_{datetime.now().timestamp()}",
-                    provider=provider,
-                    cost_category="savings",
-                    actual_cost=-amount,  # Negative cost represents savings
-                    amortized_cost=-amount,
+                    resource_id=resource_id or None,
+                    cost=-abs(float(amount)),
+                    cost_type="SAVINGS",
                     currency="USD",
-                    timestamp=datetime.now(UTC),
+                    date=now_utc,
                 )
-
                 session.add(savings_record)
+
+                audit_record = ActionLog(
+                    action_type=action_type or "SAVINGS_PUSH",
+                    resource_id=resource_id,
+                    details=json.dumps({
+                        "provider": provider,
+                        "cost_category": "savings",
+                        "amount": float(amount),
+                        "currency": "USD",
+                        "metadata": metadata or {},
+                    }),
+                    timestamp=now_utc,
+                )
+                session.add(audit_record)
                 session.commit()
 
                 logger.info(f"Saved ${amount:.2f} from {provider} to local database")

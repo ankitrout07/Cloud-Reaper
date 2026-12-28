@@ -73,7 +73,8 @@ func findRepoRoot(dir string) string {
 //  3. ./data/reaper.db as a last resort
 func resolveDBPath() string {
 	if dbURL := os.Getenv("DATABASE_URL"); dbURL != "" {
-		dbURL = strings.TrimPrefix(dbURL, "sqlite:////")
+		// Standard SQLAlchemy URLs use sqlite:///relative or sqlite:////absolute;
+		// stripping the 3-slash scheme prefix preserves the leading '/' for absolute paths.
 		dbURL = strings.TrimPrefix(dbURL, "sqlite:///")
 		return dbURL
 	}
@@ -143,6 +144,21 @@ func Connect() (*sql.DB, error) {
 			pool.SetMaxOpenConns(maxOpenConns)
 			pool.SetMaxIdleConns(maxIdleConns)
 			pool.SetConnMaxLifetime(connMaxLifetime)
+
+			// Ensure the resources table exists when Go starts before Python's ORM
+			// has initialized a fresh SQLite database.
+			_, err = pool.Exec(`
+				CREATE TABLE IF NOT EXISTS resources (
+					id VARCHAR PRIMARY KEY,
+					provider VARCHAR NOT NULL,
+					resource_type VARCHAR NOT NULL,
+					region VARCHAR NOT NULL,
+					cost_attributes JSON NOT NULL,
+					last_scanned DATETIME
+				);
+				CREATE INDEX IF NOT EXISTS ix_resources_lookup
+					ON resources (provider, resource_type, region, last_scanned);
+			`)
 		}
 	})
 	return pool, err
