@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] / Recent Updates
 
+### ⚡ Performance & UX Upgrades
+- **Slimmer Inventory Payload**: `GET /api/resources/inventory?detail=summary` now returns only aggregate stats in `data` (per-category buckets skipped) — roughly halves the response for paginated clients. The resource-inventory page uses it and tracks the current page for detail lookups.
+- **Parallel Dashboard Stats**: the dashboard now fetches inventory summary, FinOps charts, anomalies, and project scopes concurrently via `Promise.allSettled` instead of 3 sequential + 1 separate waterfall of requests.
+- **Render Performance**: `content-visibility: auto` + `contain-intrinsic-size` on `.rec-card` lets the browser skip layout/paint for offscreen cards on long lists.
+- **Skeleton Loading**: the resource inventory loading state now renders shimmer skeleton cards (matching the card layout) instead of a spinner — better perceived performance.
+- **Dead JS Removed**: `virtual-scroll.js` was lazy-loaded on the inventory page but never instantiated (server-side pagination caps pages at 200 rows) — removed the script and file.
+
 ### 🧹 Dead Code Removal & Cleanup
 - Removed orphaned modules: `integrations/go_{anomaly,calculator,rag}_bridge.py` (unused Mode-B sidecar clients — the unified Go engine handles those paths), `services/realtime_refresh.py` (superseded by the Go streaming engine), `engine/ai_backends/health.py`, and `engine/db_migration.py` (unreferenced legacy utilities).
 - Removed unused imports/variables across `cli.py`, `rag/engine.py`, `rag/enhanced_engine.py`, `performance_benchmark.py`, `background_tasks.py`, `credential_service.py`, and `go_stream_bridge.py`; fixed the `go_stream_bridge` docstring to reference the current architecture. Ruff F401/F811/F841 now reports zero findings.

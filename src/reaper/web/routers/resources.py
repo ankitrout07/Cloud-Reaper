@@ -108,6 +108,7 @@ async def _read_inventory_from_db(
     category_filter: str,
     status_filter: str,
     search_q: str,
+    include_buckets: bool = True,
 ) -> tuple[dict, list[dict], datetime.datetime | None]:
     """Read the resource snapshot from SQLite and return (inventory_dict, flat_list, last_scanned).
 
@@ -219,7 +220,8 @@ async def _read_inventory_from_db(
         cat = row.get("category", "other_resources")
         if cat not in inventory:
             cat = "other_resources"
-        inventory[cat].append(row)  # type: ignore[union-attr]
+        if include_buckets:
+            inventory[cat].append(row)  # type: ignore[union-attr]
         flat.append(row)
 
         summary = inventory["summary"]
@@ -254,6 +256,10 @@ async def get_resource_inventory(request: Request):
         status     (str, optional)     - filter by status (Idle, Orphaned, …)
         q          (str, optional)     - text search against name / type
         stream     (bool, default False) - stream response in NDJSON chunks
+        detail     (str, optional)   - "summary" returns only aggregate stats in
+                                       ``data`` (skips per-category buckets),
+                                       roughly halving the payload for clients
+                                       that paginate via ``resources``.
     """
     try:
         page = max(1, int(request.query_params.get("page", 1)))
@@ -262,12 +268,18 @@ async def get_resource_inventory(request: Request):
         status_filter = request.query_params.get("status", "").strip()
         search_q = request.query_params.get("q", "").strip().lower()
         stream_response = request.query_params.get("stream", "false").lower() == "true"
+        slim = request.query_params.get("detail", "").strip().lower() == "summary"
 
         inventory, all_flat, last_scanned = await _read_inventory_from_db(
             category_filter=category_filter,
             status_filter=status_filter,
             search_q=search_q,
+            include_buckets=not slim,
         )
+
+        # Slim clients only need aggregate stats — the per-category buckets
+        # duplicate every row already present in the paginated ``resources``.
+        data_payload = {"summary": inventory["summary"]} if slim else inventory
 
         # Indicate to the UI that the database is empty and a scan should be triggered
         db_empty = inventory["summary"]["total_resources"] == 0  # type: ignore[index]
@@ -308,7 +320,7 @@ async def get_resource_inventory(request: Request):
                         }) + "\n"
                     )
                     await asyncio.sleep(0)
-                yield json_module.dumps({"type": "summary", "data": inventory}) + "\n"
+                yield json_module.dumps({"type": "summary", "data": data_payload}) + "\n"
 
             return StreamingResponse(
                 generate_stream(),
@@ -318,7 +330,7 @@ async def get_resource_inventory(request: Request):
 
         return jsonify({
             "status": "success",
-            "data": inventory,
+            "data": data_payload,
             "resources": paginated_flat,
             "page": page,
             "page_size": page_size,

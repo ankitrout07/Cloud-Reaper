@@ -197,9 +197,6 @@
             if (currentPath.includes('docs')) {
                 await lazyLoadScript('/static/js/docs.js?v=4');
             }
-            if (currentPath.includes('resource-inventory')) {
-                await lazyLoadScript('/static/js/virtual-scroll.js');
-            }
         }
 
         if (document.readyState === 'loading') {

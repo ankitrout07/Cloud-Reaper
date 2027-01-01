@@ -6,7 +6,8 @@
     'use strict';
 
     // ── State ────────────────────────────────────────────────────────────────
-    let resourceInventory = null;   // full /api/resources/inventory data object
+    let resourceInventory = null;   // /api/resources/inventory `data` object (summary-only in slim mode)
+    let currentResources = [];      // resources on the currently rendered page
     let currentPage = 1;
     let pageSize = 50;
     let totalResources = 0;
@@ -45,10 +46,28 @@
     }
 
     function showLoading(container, message) {
+        // Skeleton cards matching the .rec-card layout — perceived faster than a spinner
+        let cards = '';
+        for (let i = 0; i < 6; i++) {
+            cards +=
+                '<article class="rec-card">' +
+                '<div class="rec-card__body">' +
+                '<div class="flex-1 min-w-0">' +
+                '<div class="rec-card__meta">' +
+                '<span class="loading-skeleton" style="display:inline-block;width:90px;height:20px;border-radius:999px;"></span>' +
+                '<span class="loading-skeleton" style="display:inline-block;width:70px;height:20px;border-radius:999px;"></span>' +
+                '</div>' +
+                '<span class="loading-skeleton" style="display:block;width:55%;height:18px;border-radius:6px;margin-top:10px;"></span>' +
+                '<span class="loading-skeleton" style="display:block;width:35%;height:14px;border-radius:6px;margin-top:8px;"></span>' +
+                '</div>' +
+                '<div class="rec-card__savings">' +
+                '<span class="loading-skeleton" style="display:block;width:64px;height:22px;border-radius:6px;"></span>' +
+                '<span class="loading-skeleton" style="display:block;width:48px;height:10px;border-radius:4px;margin-top:6px;"></span>' +
+                '</div>' +
+                '</div></article>';
+        }
         container.innerHTML =
-            '<div class="loading-block">' +
-            '<div class="spinner" role="status" aria-label="Loading"></div>' +
-            '<p>' + escapeHtml(message) + '</p></div>';
+            '<div class="sr-only" role="status">' + escapeHtml(message) + '</div>' + cards;
     }
 
     function showError(container, message) {
@@ -177,7 +196,7 @@
         const statusFilter   = (document.getElementById('status-filter')   || {}).value || 'all';
         const searchTerm     = ((document.getElementById('search-resources') || {}).value || '').trim();
 
-        const params = new URLSearchParams({ page, page_size: pageSize });
+        const params = new URLSearchParams({ page, page_size: pageSize, detail: 'summary' });
         if (categoryFilter !== 'all') params.set('category', categoryFilter);
         if (statusFilter   !== 'all') params.set('status',   statusFilter);
         if (searchTerm)               params.set('q',        searchTerm);
@@ -207,6 +226,7 @@
                 updateSummary(resourceInventory.summary);
                 // Use server-paginated flat list if available, otherwise derive client-side
                 const resources = data.resources || flattenResources(resourceInventory);
+                currentResources = resources;
                 renderResources(resources, data.db_empty);
                 renderPagination();
             } else {
@@ -376,8 +396,12 @@
     };
 
     window.viewResourceDetails = function (resourceId) {
-        if (!resourceInventory) return;
-        const resource = flattenResources(resourceInventory).find(r => r.id === resourceId);
+        // Detail buttons only exist on the rendered page — search it first,
+        // then fall back to the full bucket view for non-slim responses.
+        let resource = currentResources.find(r => r.id === resourceId);
+        if (!resource && resourceInventory) {
+            resource = flattenResources(resourceInventory).find(r => r.id === resourceId);
+        }
         if (!resource) return;
         openDetailModal(resource);
     };

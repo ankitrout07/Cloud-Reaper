@@ -412,6 +412,9 @@
     padding: 1.5rem;
     margin-bottom: 1rem;
     transition: border-color var(--transition-base), box-shadow var(--transition-base);
+    /* Skip layout/paint for offscreen cards — big win on long inventory lists */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 140px;
 }
 
 .rec-card:hover {

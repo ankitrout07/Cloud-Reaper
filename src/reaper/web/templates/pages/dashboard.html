@@ -1052,12 +1052,20 @@ body {
     }
     setupChartHook();
 
-    // Dynamically load summary metrics from live snapshot and finops APIs
+    // Dynamically load summary metrics from live snapshot and finops APIs.
+    // All four requests are independent — fire them in parallel instead of
+    // awaiting sequentially (cuts dashboard stat latency ~4x on slow links).
     async function loadDashboardSummaryStats() {
+        const [summaryRes, chartsRes, anomaliesRes, scopesRes] = await Promise.allSettled([
+            fetch('/api/resources/inventory/summary'),
+            fetch('/api/dashboard/finops-charts'),
+            fetch('/api/finops/anomalies'),
+            fetch('/api/dashboard/scopes'),
+        ]);
+
         try {
-            const res = await fetch('/api/resources/inventory/summary');
-            if (res.ok) {
-                const data = await res.json();
+            if (summaryRes.status === 'fulfilled' && summaryRes.value.ok) {
+                const data = await summaryRes.value.json();
                 if (data.status === 'success') {
                     const elTotal = document.getElementById('dash-total-resources');
                     if (elTotal) elTotal.textContent = (data.total_resources ?? 0).toLocaleString();
@@ -1068,9 +1076,8 @@ body {
         }
 
         try {
-            const res = await fetch('/api/dashboard/finops-charts');
-            if (res.ok) {
-                const data = await res.json();
+            if (chartsRes.status === 'fulfilled' && chartsRes.value.ok) {
+                const data = await chartsRes.value.json();
                 const charts = data.charts;
                 if (charts) {
                     if (charts.cost_vs_budget && charts.cost_vs_budget.cumulative_spend) {
@@ -1096,9 +1103,8 @@ body {
         }
 
         try {
-            const res = await fetch('/api/finops/anomalies');
-            if (res.ok) {
-                const data = await res.json();
+            if (anomaliesRes.status === 'fulfilled' && anomaliesRes.value.ok) {
+                const data = await anomaliesRes.value.json();
                 const alerts = data.spike_count ?? 0;
                 const elAlerts = document.getElementById('dash-active-alerts');
                 const elBadge = document.getElementById('dash-alerts-badge');
@@ -1107,6 +1113,23 @@ body {
             }
         } catch (e) {
             console.debug('Failed to load anomalies for dashboard', e);
+        }
+
+        try {
+            if (scopesRes.status === 'fulfilled' && scopesRes.value.ok) {
+                const data = await scopesRes.value.json();
+                const select = document.getElementById('projectScopeFilter');
+                if (data.status === 'ok' && data.scopes && data.scopes.length > 0 && select) {
+                    data.scopes.forEach(scope => {
+                        const option = document.createElement('option');
+                        option.value = scope;
+                        option.textContent = `Project: ${scope}`;
+                        select.appendChild(option);
+                    });
+                }
+            }
+        } catch (e) {
+            console.debug('Failed to load project scopes', e);
         }
     }
 
@@ -1253,24 +1276,8 @@ body {
             badge.style.animation = 'badge-pulse 2s infinite';
         });
 
-        // Fetch and populate scopes
-        (async function loadScopes() {
-            try {
-                const res = await fetch('/api/dashboard/scopes');
-                const data = await res.json();
-                const select = document.getElementById('projectScopeFilter');
-                if (data.status === 'ok' && data.scopes && data.scopes.length > 0) {
-                    data.scopes.forEach(scope => {
-                        const option = document.createElement('option');
-                        option.value = scope;
-                        option.textContent = `Project: ${scope}`;
-                        select.appendChild(option);
-                    });
-                }
-            } catch (e) {
-                console.error('Failed to load project scopes', e);
-            }
-        })();
+        // Project scopes are populated by loadDashboardSummaryStats() above
+        // (fetched in parallel with the other dashboard stats).
     });
 </script>
 {% endblock %}
