@@ -1505,6 +1505,9 @@ window.openWebhookModal = (type) => {
     } else if (type === 'slack') {
         title.textContent = 'Configure Slack Webhook';
         input.placeholder = 'https://hooks.slack.com/services/...';
+    } else if (type === 'teams') {
+        title.textContent = 'Configure Teams Webhook';
+        input.placeholder = 'https://outlook.office.com/webhook/...';
     }
     
     // Clear input and show modal
@@ -1545,6 +1548,8 @@ window.saveWebhook = async () => {
             payload.discord_webhook_url = webhookUrl;
         } else if (type === 'slack') {
             payload.slack_webhook_url = webhookUrl;
+        } else if (type === 'teams') {
+            payload.teams_webhook_url = webhookUrl;
         }
         
         const response = await fetch('/api/settings/update', {
@@ -1601,6 +1606,8 @@ window.testWebhook = async () => {
             payload.discord_webhook_url = webhookUrl;
         } else if (type === 'slack') {
             payload.slack_webhook_url = webhookUrl;
+        } else if (type === 'teams') {
+            payload.teams_webhook_url = webhookUrl;
         }
         
         const response = await fetch('/api/v1/finops/test-webhook', {

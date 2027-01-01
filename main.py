@@ -15,7 +15,7 @@ def main():
     )
     parser.add_argument(
         "--provider",
-        choices=["azure", "aws", "gcp"],
+        choices=["azure", "aws", "gcp", "k8s"],
         help="Cloud provider to fetch metrics from (auto-detects if not specified)",
     )
     parser.add_argument(

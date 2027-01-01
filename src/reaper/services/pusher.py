@@ -13,13 +13,15 @@ logger = logging.getLogger(__name__)
 class DataPusher:
     """Data pusher for telemetry and savings data with extensible backends."""
 
-    def __init__(self, backend: str = "local"):
+    def __init__(self, backend: str | None = None):
         """Initialize the data pusher.
 
         Args:
-            backend: Storage backend - 'local' for database, 'prometheus' for remote telemetry
+            backend: Storage backend - 'local' for database, 'prometheus' for
+                remote telemetry. Defaults to ``DATA_PUSHER_BACKEND`` env var,
+                falling back to 'local'.
         """
-        self.backend = backend
+        self.backend = (backend or os.getenv("DATA_PUSHER_BACKEND") or "local").lower()
         self._closed = False
         logger.info(f"DataPusher initialized with backend: {backend}")
 

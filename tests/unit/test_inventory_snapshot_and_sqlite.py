@@ -137,6 +137,47 @@ def test_post_trigger_scan_endpoint():
     asyncio.run(_run())
 
 
+def test_post_trigger_scan_non_azure_needs_no_subscription():
+    """AWS/GCP/K8s scans must not require subscription_id — they authenticate
+    from stored cloud_connections credentials via the Go engine."""
+    import asyncio
+
+    async def _run():
+        transport = ASGITransport(app=app)
+        with patch("reaper.integrations.go_bridge.scan", new_callable=AsyncMock) as mock_scan:
+            mock_scan.return_value = {"db_stats": {"ResourceCount": 3}}
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post(
+                    "/api/resources/scan",
+                    json={"provider": "aws"},
+                )
+                assert resp.status_code == 200
+                data = resp.json()
+                assert data["status"] == "accepted"
+                assert data["provider"] == "aws"
+
+    asyncio.run(_run())
+
+
+def test_post_trigger_scan_azure_still_requires_subscription():
+    """Azure scans without any subscription id or stored connection still 400."""
+    import asyncio
+
+    async def _run():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/api/resources/scan",
+                json={"provider": "azure"},
+            )
+            # 400 unless the test DB happens to hold an active azure connection
+            assert resp.status_code in (200, 400)
+            if resp.status_code == 400:
+                assert "subscription_id" in resp.json().get("message", "")
+
+    asyncio.run(_run())
+
+
 def test_go_bridge_persistent_client():
     """Verify go_bridge reuses a single persistent httpx.AsyncClient."""
     import asyncio

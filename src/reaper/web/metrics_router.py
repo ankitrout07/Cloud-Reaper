@@ -10,7 +10,11 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
 from reaper.engine.models.resources import CloudResource, Resource, SessionLocal
-from reaper.engine.notifications.notifier import send_discord_alert, send_slack_alert
+from reaper.engine.notifications.notifier import (
+    send_discord_alert,
+    send_slack_alert,
+    send_teams_alert,
+)
 from reaper.engine.telemetry.metrics_analyzer import FinOpsTelemetryAnalyzer
 
 telemetry_router = APIRouter()
@@ -146,17 +150,24 @@ async def test_alert_webhook(payload: dict[str, Any] | None = None):
         elif data.get("slack_webhook_url"):
             platform = platform or "slack"
             webhook_url = str(data.get("slack_webhook_url", "")).strip()
+        elif data.get("teams_webhook_url"):
+            platform = platform or "teams"
+            webhook_url = str(data.get("teams_webhook_url", "")).strip()
         else:
             from reaper.web.app_async import settings_state
 
             slack_url = str(settings_state.get("slack_webhook_url") or os.getenv("SLACK_WEBHOOK_URL", "")).strip()
             discord_url = str(settings_state.get("discord_webhook_url") or os.getenv("DISCORD_WEBHOOK_URL", "")).strip()
+            teams_url = str(settings_state.get("teams_webhook_url") or os.getenv("TEAMS_WEBHOOK_URL", "")).strip()
             if slack_url:
                 platform = platform or "slack"
                 webhook_url = slack_url
             elif discord_url:
                 platform = platform or "discord"
                 webhook_url = discord_url
+            elif teams_url:
+                platform = platform or "teams"
+                webhook_url = teams_url
 
     if not webhook_url:
         return JSONResponse(
@@ -174,20 +185,29 @@ async def test_alert_webhook(payload: dict[str, Any] | None = None):
     try:
         success = False
         if platform == "discord" or "discord.com" in webhook_url:
-            # send_discord_alert calls requests.post — offload to thread
+            # async_mode=False so the test actually verifies delivery
             success = await asyncio.to_thread(
                 send_discord_alert,
                 title="🔔 Cloud-Reaper Webhook Active",
                 message="Your Discord notification channel has been successfully verified!",
                 color=0x00F3FF,
                 webhook_url=webhook_url,
+                async_mode=False,
             )
         elif platform == "slack" or "slack.com" in webhook_url:
-            # send_slack_alert calls requests.post — offload to thread
             success = await asyncio.to_thread(
                 send_slack_alert,
                 message="🔔 *Cloud-Reaper Webhook Active*\nYour Slack notification channel has been successfully verified!",
                 webhook_url=webhook_url,
+                async_mode=False,
+            )
+        elif platform == "teams" or "webhook.office.com" in webhook_url or "outlook.office.com" in webhook_url:
+            success = await asyncio.to_thread(
+                send_teams_alert,
+                title="Cloud-Reaper Webhook Active",
+                message="Your Teams notification channel has been successfully verified!",
+                webhook_url=webhook_url,
+                async_mode=False,
             )
         else:
             return JSONResponse(

@@ -354,7 +354,7 @@ async def trigger_scan(request: Request):
             pass
 
         subscription_id: str = body.get("subscription_id", "")
-        provider: str = body.get("provider", "azure")
+        provider: str = (body.get("provider") or "azure").lower()
 
         # Fall back to the active cloud connection stored in the DB
         if not subscription_id:
@@ -377,14 +377,17 @@ async def trigger_scan(request: Request):
                 logger.debug(f"Could not look up active connection: {exc}")
 
         import os
-        subscription_id = subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")
+        if provider == "azure":
+            subscription_id = subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")
 
-        if not subscription_id:
+        # Only Azure requires a subscription id up front — AWS/GCP/K8s
+        # authenticate from the stored cloud_connections credentials.
+        if provider == "azure" and not subscription_id:
             return JSONResponse(
                 status_code=400,
                 content={
                     "status": "error",
-                    "message": "subscription_id required (or set AZURE_SUBSCRIPTION_ID / add a cloud connection)",
+                    "message": "subscription_id required for azure (or set AZURE_SUBSCRIPTION_ID / add a cloud connection)",
                 },
             )
 

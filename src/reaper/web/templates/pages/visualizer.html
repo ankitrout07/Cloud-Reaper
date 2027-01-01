@@ -666,11 +666,21 @@
                     <button class="ctrl-btn" type="button" onclick="closeScanModal()" aria-label="Close modal" style="width:28px;height:28px;">×</button>
                 </div>
                 <div class="scan-modal-body">
-                    <p class="overlay-sub" style="text-align:left; margin-bottom:16px;">Provide your Azure Service Principal credentials to perform a real-time scan. <em>Azure only</em> — AWS, GCP, and Kubernetes topologies render automatically from the stored resource snapshot.</p>
+                    <p class="overlay-sub" style="text-align:left; margin-bottom:16px;">Choose a provider and scan. Azure can use inline Service Principal credentials; AWS, GCP, and Kubernetes scan with the credentials stored in Settings → Cloud Providers.</p>
                     <form id="scan-form" onsubmit="submitScan(event)">
                         <div class="form-group">
+                            <label for="scan-provider">Provider</label>
+                            <select id="scan-provider" onchange="toggleScanProviderFields()">
+                                <option value="azure" selected>Azure</option>
+                                <option value="aws">AWS</option>
+                                <option value="gcp">GCP</option>
+                                <option value="k8s">Kubernetes</option>
+                            </select>
+                        </div>
+                        <div id="azure-cred-fields">
+                        <div class="form-group">
                             <label for="scan-sub">Subscription ID (required)</label>
-                            <input type="text" id="scan-sub" required placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+                            <input type="text" id="scan-sub" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
                         </div>
                         <div class="form-group">
                             <label for="scan-tenant">Tenant ID (optional)</label>
@@ -684,6 +694,8 @@
                             <label for="scan-secret">Client Secret (optional)</label>
                             <input type="password" id="scan-secret" placeholder="••••••••••••••••" />
                         </div>
+                        </div>
+                        <p class="overlay-sub hidden" id="scan-stored-creds-note" style="text-align:left;">Uses the credentials stored in Settings → Cloud Providers.</p>
                         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:20px;">
                             <button type="button" class="btn-viz btn-viz-ghost" onclick="closeScanModal()">Cancel</button>
                             <button type="submit" class="btn-viz btn-viz-primary">Start Scan</button>
@@ -998,8 +1010,16 @@ function hideOverlay() {
 }
 
 // ── Live Scan Modal ────────────────────────────────────────────────────
+function toggleScanProviderFields() {
+    const provider = document.getElementById('scan-provider').value;
+    const isAzure = provider === 'azure';
+    document.getElementById('azure-cred-fields').classList.toggle('hidden', !isAzure);
+    document.getElementById('scan-stored-creds-note').classList.toggle('hidden', isAzure);
+}
+
 function openScanModal() {
     hideTooltip();
+    toggleScanProviderFields();
     elScanModal.classList.remove('hidden');
 }
 
@@ -1007,19 +1027,88 @@ function closeScanModal() {
     elScanModal.classList.add('hidden');
 }
 
+// Wait for the background scan to report completion over the app socket,
+// then resolve so the caller can re-render the snapshot graph.
+function waitForScanComplete(provider, timeoutMs = 120000) {
+    return new Promise((resolve) => {
+        const sock = window.__reaperSocket;
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (sock && sock.off) {
+                sock.off('resource_scan_status', onStatus);
+                sock.off('resource_scan_status_batch', onStatus);
+            }
+            resolve();
+        };
+        const onStatus = (payload) => {
+            // ws_batcher wraps emissions as {messages: [...], count} on
+            // '<event>_batch'; accept both shapes.
+            const items = payload && payload.messages ? payload.messages : [payload];
+            for (const item of items) {
+                if (!item) continue;
+                if (item.provider && item.provider !== provider) continue;
+                if (item.status === 'completed' || item.status === 'failed') {
+                    finish();
+                    return;
+                }
+            }
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        if (sock && sock.on) {
+            sock.on('resource_scan_status', onStatus);
+            sock.on('resource_scan_status_batch', onStatus);
+        } else {
+            // No socket — fall back to a fixed settle delay.
+            setTimeout(finish, 60000);
+        }
+    });
+}
+
 async function submitScan(event) {
     event.preventDefault();
-    
+
+    const provider = document.getElementById('scan-provider').value;
     const subId  = document.getElementById('scan-sub').value.trim();
     const tenant = document.getElementById('scan-tenant').value.trim();
     const client = document.getElementById('scan-client').value.trim();
     const secret = document.getElementById('scan-secret').value.trim();
-    
-    if (!subId) return;
-    
+
+    if (provider === 'azure' && !subId) return;
+
     closeScanModal();
     showOverlay('loading');
-    
+
+    // Non-Azure providers scan via the stored cloud_connections credentials
+    // (/api/resources/scan → Go engine → resources snapshot), then the
+    // topology graph is rebuilt from that snapshot.
+    if (provider !== 'azure') {
+        try {
+            const resp = await fetch('/api/resources/scan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ provider })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.status === 'error') {
+                throw new Error(data.message || `HTTP ${resp.status} — ${resp.statusText}`);
+            }
+            await waitForScanComplete(provider);
+            await fetchAndRender();
+            showScanBadge(true);
+        } catch (err) {
+            console.error('[topology] scan error:', err);
+            let msg = err.message;
+            if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+                msg = 'Cannot reach the Cloud-Reaper API for the scan.';
+            }
+            showOverlay('error', msg);
+        }
+        return;
+    }
+
     try {
         const payload = {
             subscription_id: subId
@@ -1027,7 +1116,7 @@ async function submitScan(event) {
         if (tenant) payload.tenant_id = tenant;
         if (client) payload.client_id = client;
         if (secret) payload.client_secret = secret;
-        
+
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -1047,7 +1136,7 @@ async function submitScan(event) {
         const data = await resp.json();
         const elements = data.elements || [];
         lastElements = elements;
-        
+
         isMockData = false;
         renderGraph(elements, data.node_count ?? 0, data.edge_count ?? 0);
         hideOverlay();

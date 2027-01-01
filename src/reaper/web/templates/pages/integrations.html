@@ -110,6 +110,25 @@
                                     </div>
                                     {% endif %}
                                 </button>
+
+                                <!-- Teams Trigger Button -->
+                                <button id="btn-teams-webhook" onclick="openWebhookModal('teams')" class="flex-1 bg-black/40 hover:bg-black/60 p-3 rounded-xl flex flex-col items-center justify-center border border-white/5 hover:border-[#6264A7]/40 transition group relative overflow-hidden">
+                                    <div class="flex items-center justify-center mb-1">
+                                        <i class="fab fa-microsoft text-[#6264A7] text-lg mr-2 group-hover:scale-110 transition duration-300"></i>
+                                        <span class="text-[10px] font-black text-white uppercase tracking-wider">Teams</span>
+                                    </div>
+                                    {% if settings and settings.teams_webhook_url %}
+                                    <div class="flex items-center gap-1 mt-1">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_8px_#4ade80]"></span>
+                                        <span class="text-[8px] font-black text-green-400 uppercase tracking-widest">Active</span>
+                                    </div>
+                                    {% else %}
+                                    <div class="flex items-center gap-1 mt-1">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-gray-600"></span>
+                                        <span class="text-[8px] font-black text-gray-500 uppercase tracking-widest">Inactive</span>
+                                    </div>
+                                    {% endif %}
+                                </button>
                             </div>
                         </div>
 
