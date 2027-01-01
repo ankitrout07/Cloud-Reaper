@@ -365,8 +365,6 @@ class CredentialService:
         try:
             import json
 
-            from google.oauth2 import service_account as sa
-
             if credentials.get("service_account_json"):
                 try:
                     json.loads(credentials["service_account_json"])

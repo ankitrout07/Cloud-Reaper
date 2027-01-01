@@ -1,5 +1,3 @@
-import asyncio
-import json
 import os
 import statistics
 import time

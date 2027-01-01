@@ -212,11 +212,8 @@ Cloud-Reaper/
 │   │   │       ├── config_manager.py     # Centralized configuration management
 │   │   │       └── auth_check.py         # Azure credential validation
 │   │   ├── integrations/       # IPC & Go engine bridges
-│   │   │   ├── go_anomaly_bridge.py  # Anomaly microservice client
 │   │   │   ├── go_bridge.py          # Persistent pooled HTTP client & non-blocking bridge
 │   │   │   ├── go_bridge_base.py     # Abstract bridge interface
-│   │   │   ├── go_calculator_bridge.py # Calculator microservice client
-│   │   │   ├── go_rag_bridge.py      # Vector RAG microservice client
 │   │   │   ├── go_ratelimiter.py     # Token-bucket rate limiter client
 │   │   │   ├── go_stream_bridge.py   # Streaming task bridge
 │   │   │   ├── go_task_manager.py    # Background task manager client
@@ -224,7 +221,6 @@ Cloud-Reaper/
 │   │   ├── remediators/        # Automated remediation actions
 │   │   │   └── azure_remediator.py   # Azure resource remediation logic
 │   │   ├── engine/             # FinOps models, ML/RL engines, economics
-│   │   │   ├── db_migration.py       # Schema migration helpers
 │   │   │   ├── price_book.yaml       # Static SKU price reference book
 │   │   │   ├── models/               # SQLAlchemy ORM (20 tables, WAL pragmas, composite indexing)
 │   │   │   │   └── resources.py      # CloudResource, ActionLog, Budget, Vault, ML models
@@ -235,6 +231,7 @@ Cloud-Reaper/
 │   │   │   │   ├── cost_optimizer.py     # Advanced cost optimization algorithms
 │   │   │   │   ├── cost_reporter.py      # Cost reporting and analysis
 │   │   │   │   ├── economics.py          # Unit economics (BusinessCorrelation, RegionalArbitrage)
+│   │   │   │   ├── iac_estimator.py      # IaC cost estimation (Terraform/ARM/CFN plans)
 │   │   │   │   ├── logic.py              # ZombieScorer, BudgetForecaster, AnomalyDetector
 │   │   │   │   ├── scheduler.py          # Background job scheduler (FinOpsPipeline)
 │   │   │   │   ├── schema.py             # Data validation schemas
@@ -242,27 +239,28 @@ Cloud-Reaper/
 │   │   │   ├── telemetry/            # Telemetry and benchmarking
 │   │   │   │   ├── metrics_analyzer.py   # Telemetry metrics analysis
 │   │   │   │   ├── metrics_cli.py        # CLI tool for metrics inspection
-│   │   │   │   └── performance_benchmark.py # Python vs Go performance benchmarks
+│   │   │   │   ├── performance_benchmark.py # Python vs Go performance benchmarks
+│   │   │   │   └── topology.py           # Provider-agnostic topology graph builder
 │   │   │   ├── copilot/              # AI Copilot engine
 │   │   │   │   ├── engine.py             # KnapsackCopilotEngine (Gemini 2.5 Flash)
 │   │   │   │   └── schemas.py            # Pydantic schemas for structured LLM output
 │   │   │   ├── ai_backends/          # Multi-provider AI backend management
 │   │   │   │   ├── base.py               # Abstract AI backend interface
-│   │   │   │   ├── manager.py            # AI backend manager (Gemini, OpenAI, Ensemble)
-│   │   │   │   └── health.py             # AI backend health checking
+│   │   │   │   └── manager.py            # AI backend manager (Gemini, OpenAI, Ensemble)
 │   │   │   └── notifications/        # Notification system
 │   │   │       └── notifier.py           # Multi-channel notification dispatcher
 │   │   ├── rag/                # Retrieval-Augmented Generation engines
 │   │   │   ├── engine.py             # BM25 + Gemini Embedding hybrid search + RRF
 │   │   │   └── enhanced_engine.py    # LearnableRanking (XGBoost/LightGBM), DPP, FAISS, Redis
 │   │   ├── security/           # Security and encryption modules
+│   │   │   ├── credential_store.py  # Fernet encryption at rest for cloud credentials
 │   │   │   └── vault_crypto.py       # PBKDF2-HMAC-SHA256 + Fernet encryption
 │   │   ├── services/           # Background & domain services
+│   │   │   ├── approvals.py           # Slack/Teams interactive approval workflow
 │   │   │   ├── cost_optimization_service.py # Cost optimization orchestration service
 │   │   │   ├── credential_service.py # Multi-cloud credential management service
 │   │   │   ├── log_streamer.py       # WebSocket log streaming service
-│   │   │   ├── pusher.py             # Prometheus Pushgateway & metrics pusher
-│   │   │   └── realtime_refresh.py   # Real-time dashboard refresh service
+│   │   │   └── pusher.py             # Prometheus Pushgateway & metrics pusher
 │   │   ├── utils/              # Utility modules
 │   │   │   └── error_handler.py      # Centralized error handling & logging
 │   │   └── web/                # FastAPI app, templates, static assets
@@ -274,9 +272,12 @@ Cloud-Reaper/
 │   │       │   ├── finops.py         # Blueprint: /api/finops
 │   │       │   ├── resources.py      # Blueprint: /api/resources (Snapshot inventory engine)
 │   │       │   └── cost_optimization.py # Blueprint: /api/cost-optimization
+│   │       ├── approvals_router.py  # Blueprint: /api/v1/finops/approvals (+ Slack/Teams callbacks)
 │   │       ├── copilot_router.py     # Blueprint: /api/v1/copilot/optimize
+│   │       ├── iac_router.py         # Blueprint: /api/iac (IaC cost estimates)
 │   │       ├── metrics_router.py     # Blueprint: /api/v1/finops/*
 │   │       ├── search_router.py      # Blueprint: /api/v1/docs/search
+│   │       ├── topology_router.py    # Blueprint: /api/topology (snapshot graph)
 │   │       ├── templates/            # Jinja2 templates (14 pages, incl. finops.html, docs.html, visualizer.html)
 │   │       └── static/               # CSS (Glassmorphism Dark Theme), JS (resource-inventory.js, docs.js)
 │   └── engine-go/              # Go High-Velocity Performance Core & Microservices
@@ -983,19 +984,7 @@ For complete documentation, see the [Documentation Hub](docs/README.md).
 The `src/reaper/engine/ai_backends/` module provides a unified interface for multiple AI providers:
 
 - **base.py**: Abstract base class defining the AI backend interface
-- **manager.py**: Backend manager supporting Gemini, OpenAI, and Ensemble modes
-- **health.py**: Health checking for configured AI backends (Gemini, OpenAI, and Claude in ensemble mode)
-
-### Health Check
-
-Check AI backend health:
-
-```python
-from reaper.engine.ai_backends.health import check_all_ai_backends
-
-health = check_all_ai_backends()
-print(health)
-```
+- **manager.py**: Backend manager supporting Gemini, OpenAI, and Ensemble modes (each backend exposes `health_check()`)
 
 ### Best Practices
 

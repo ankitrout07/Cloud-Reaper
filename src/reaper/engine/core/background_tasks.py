@@ -17,7 +17,6 @@ from uuid import uuid4
 # Try to import Go task manager bridge for enhanced performance
 try:
     from reaper.integrations.go_task_manager import GoTaskManagerBridge, get_task_manager_bridge
-    from reaper.integrations.go_task_manager import TaskStatus as GoTaskStatus
 
     GO_TASK_MANAGER_AVAILABLE = True
 except ImportError:

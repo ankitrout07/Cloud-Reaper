@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] / Recent Updates
 
+### 🧹 Dead Code Removal & Cleanup
+- Removed orphaned modules: `integrations/go_{anomaly,calculator,rag}_bridge.py` (unused Mode-B sidecar clients — the unified Go engine handles those paths), `services/realtime_refresh.py` (superseded by the Go streaming engine), `engine/ai_backends/health.py`, and `engine/db_migration.py` (unreferenced legacy utilities).
+- Removed unused imports/variables across `cli.py`, `rag/engine.py`, `rag/enhanced_engine.py`, `performance_benchmark.py`, `background_tasks.py`, `credential_service.py`, and `go_stream_bridge.py`; fixed the `go_stream_bridge` docstring to reference the current architecture. Ruff F401/F811/F841 now reports zero findings.
+
 ### 📈 Observability
 - **Grafana Dashboard Export**: Added a ready-made Grafana dashboard (`grafana/dashboards/cloud-reaper.json`) visualizing `cloud_reaper_savings` metrics (totals, provider/action/resource breakdowns), node CPU/memory utilization, underutilized-node counts, and Pushgateway health. Served via `GET /api/v1/finops/grafana-dashboard` and downloadable from the Integrations page.
 - **Monitoring Compose Profile**: New optional `monitoring` profile in `docker-compose.yml` runs Prometheus + Pushgateway + Grafana with auto-provisioned datasource and dashboard (`grafana/provisioning/`, `docker/monitoring/prometheus.yml`). Prometheus telemetry env vars (`DATA_PUSHER_BACKEND`, `PROMETHEUS_PUSHGATEWAY_URL`, `PROMETHEUS_JOB_NAME`) are now wired into the app services.

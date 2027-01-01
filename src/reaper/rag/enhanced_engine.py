@@ -15,17 +15,14 @@ This module implements advanced retrieval-augmented generation capabilities incl
 import hashlib
 import json
 import os
-import pickle
 import random
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
-from functools import lru_cache
 
 import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.preprocessing import StandardScaler
 

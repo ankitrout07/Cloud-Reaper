@@ -99,7 +99,6 @@ class DocSearchEngine:
     }
 
     def __init__(self):
-        import os
 
         # Determine which AI backend to use (Gemini is the sole cloud embedding backend)
         api_key = os.getenv("GEMINI_API_KEY")

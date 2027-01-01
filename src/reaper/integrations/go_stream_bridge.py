@@ -10,7 +10,7 @@ pattern established in go_bridge.py.
 Architecture
 ------------
 
-  realtime_refresh.py (Python)
+  FastAPI services (Python)
         │
         ▼
   go_stream_bridge.py  ◄── awaitable, releases event loop during I/O wait
@@ -179,7 +179,6 @@ class GoStreamBridge:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
                 resp = await client.post(f"{_STREAM_BASE}/task/register", json=body)
                 if resp.status_code in (200, 201):
-                    data = resp.json()
                     print(
                         f"[go_stream_bridge] Registered task {task_id!r} "
                         f"(interval={interval_s}s, type={task_type})"
